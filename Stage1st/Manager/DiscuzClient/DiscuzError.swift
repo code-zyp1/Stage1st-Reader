@@ -18,6 +18,10 @@ public enum DiscuzError: Error {
     case threadParseFailed(jsonString: String)
     case searchResultParseFailed
     case serverError(message: String)
+    case wafChallengeRequired
+    case wafChallengeCancelled
+    case uploadContextUnavailable(message: String)
+    case uploadImageFailed(message: String)
 }
 
 extension DiscuzError: CustomStringConvertible {
@@ -41,6 +45,14 @@ extension DiscuzError: CustomStringConvertible {
             return "Search result parse failed"
         case let .serverError(message):
             return message.description
+        case .wafChallengeRequired:
+            return "论坛需要完成安全验证"
+        case .wafChallengeCancelled:
+            return "已取消安全验证，请重试或在设置中进行网页验证"
+        case let .uploadContextUnavailable(message):
+            return message
+        case let .uploadImageFailed(message):
+            return message
         }
     }
 }
@@ -77,6 +89,14 @@ extension DiscuzError: CustomNSError {
             return 500
         case .searchResultParseFailed:
             return 600
+        case .wafChallengeRequired:
+            return 700
+        case .wafChallengeCancelled:
+            return 701
+        case .uploadContextUnavailable:
+            return 800
+        case .uploadImageFailed:
+            return 801
         }
     }
 
@@ -107,6 +127,10 @@ extension DiscuzError: CustomNSError {
             return ["value": jsonString]
         case .searchResultParseFailed:
             return [:]
+        case .wafChallengeRequired, .wafChallengeCancelled:
+            return [:]
+        case .uploadContextUnavailable(let message), .uploadImageFailed(let message):
+            return ["message": message]
         }
     }
 }

@@ -61,7 +61,13 @@ final class TopicListCell: UITableViewCell {
         drawingSubview.highlighted = selected
         drawingSubview.setNeedsDisplay()
 
-        updateBackgroundColor()
+        if animated {
+            UIView.animate(withDuration: 0.18, delay: 0, options: [.allowUserInteraction, .beginFromCurrentState], animations: {
+                self.updateBackgroundColor()
+            }, completion: nil)
+        } else {
+            updateBackgroundColor()
+        }
     }
 
     override func setHighlighted(_ highlighted: Bool, animated: Bool) {
@@ -70,7 +76,13 @@ final class TopicListCell: UITableViewCell {
         drawingSubview.highlighted = highlighted
         drawingSubview.setNeedsDisplay()
 
-        updateBackgroundColor()
+        if animated {
+            UIView.animate(withDuration: highlighted ? 0.08 : 0.2, delay: 0, options: [.allowUserInteraction, .beginFromCurrentState], animations: {
+                self.updateBackgroundColor()
+            }, completion: nil)
+        } else {
+            updateBackgroundColor()
+        }
     }
 
     func updateBackgroundColor() {

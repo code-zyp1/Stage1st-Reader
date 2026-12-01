@@ -47,6 +47,8 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
             userDefaults.s1_setObjectIfNotExist(object: "17px", key: "FontSize")
         }
 
+        CookieSyncManager.shared.restorePersistedCookiesIfNeeded()
+
         updateStage1stDomainIfNecessary()
         updateStage1stForumListIfNecessary()
 
@@ -58,10 +60,12 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
 
         migrate()
 
+        #if !SIDELOAD_BUILD
         if AppEnvironment.current.settings.enableCloudKitSync.value {
             AppEnvironment.current.cloudkitManager.setup()
             application.registerForRemoteNotifications()
         }
+        #endif
 
         // Setup Window
         self.window = DarkModeDetectWindow(frame: UIScreen.main.bounds)
@@ -226,7 +230,9 @@ struct ForumBundle: Codable, Equatable {
 private extension AppDelegate {
 
     func updateStage1stDomainIfNecessary() {
-        let publicDatabase = AppEnvironment.current.cloudkitManager.cloudKitContainer.publicCloudDatabase
+        guard let publicDatabase = AppEnvironment.current.cloudkitManager.cloudKitContainer?.publicCloudDatabase else {
+            return
+        }
         let stage1stDomainRecordName = "cf531e8f-eb25-4931-ba11-73f8cd344d28"
         let stage1stDomainRecordID = CKRecord.ID(recordName: stage1stDomainRecordName)
         let fetchRecordOperation = CKFetchRecordsOperation(recordIDs: [stage1stDomainRecordID])
@@ -260,7 +266,9 @@ private extension AppDelegate {
     }
 
     func updateStage1stForumListIfNecessary() {
-        let publicDatabase = AppEnvironment.current.cloudkitManager.cloudKitContainer.publicCloudDatabase
+        guard let publicDatabase = AppEnvironment.current.cloudkitManager.cloudKitContainer?.publicCloudDatabase else {
+            return
+        }
         let forumInfoRecordID = CKRecord.ID(recordName: "4D943341-1910-3C82-8240-B74DDCED151F")
         let fetchRecordOperation = CKFetchRecordsOperation(recordIDs: [forumInfoRecordID])
 

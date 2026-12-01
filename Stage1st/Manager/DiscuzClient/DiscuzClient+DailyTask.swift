@@ -20,7 +20,7 @@ public extension DiscuzClient {
 
             let urlString = self.baseURL() + "/study_daily_attendance-daily_attendance.html"
 
-            self.session.request(urlString, method: .get, parameters: urlParameters)
+            self.validatedRequest(urlString, method: .get, parameters: urlParameters)
                 .responseString { (response) in
                     switch response.result {
                     case .success(let content):

@@ -108,7 +108,7 @@ class CloudKitViewController: QuickTableViewController {
 
         detailSection.rows.append(NavigationRow(
             text: "Container ID",
-            detailText: DetailText.value1(AppEnvironment.current.cloudkitManager.cloudKitContainer.containerIdentifier ?? "")
+            detailText: DetailText.value1(AppEnvironment.current.cloudkitManager.cloudKitContainer?.containerIdentifier ?? "Disabled (Sideload)")
         ))
 
         detailSection.rows.append(NavigationRow(

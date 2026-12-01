@@ -17,6 +17,7 @@ private class UserInfoInputView: UIView {
     let questionSelectButton = UIButton(type: .system)
     let answerField = UITextField(frame: CGRect.zero)
     let loginButton = UIButton(type: .system)
+    let webLoginButton = UIButton(type: .system)
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -90,10 +91,18 @@ private class UserInfoInputView: UIView {
         }
 
         addSubview(loginButton)
+        addSubview(webLoginButton)
 
         loginButton.snp.makeConstraints { make in
             make.width.centerX.equalTo(self.usernameField)
             make.height.equalTo(34.0)
+        }
+
+        webLoginButton.titleLabel?.font = UIFont.systemFont(ofSize: 13.0)
+        webLoginButton.snp.makeConstraints { make in
+            make.width.centerX.equalTo(self.usernameField)
+            make.height.equalTo(30.0)
+            make.top.equalTo(self.loginButton.snp.bottom).offset(8.0)
             make.bottom.equalTo(self.snp.bottom).offset(-12.0)
         }
     }
@@ -186,10 +195,10 @@ final class LoginViewController: UIViewController, CardWithBlurredBackground {
                 userInfoInputView.loginButton.snp.remakeConstraints { make in
                     make.width.centerX.equalTo(self.userInfoInputView.usernameField)
                     make.height.equalTo(34.0)
-                    make.bottom.equalTo(self.userInfoInputView.snp.bottom).offset(-12.0)
 
                     self.loginButtonTopConstraint = make.top.equalTo(self.userInfoInputView.questionSelectButton.snp.bottom).offset(12.0).constraint
                 }
+                userInfoInputView.webLoginButton.setTitle("使用网页登录（支持验证码）", for: .normal)
                 dynamicAnimator?.removeAllBehaviors()
                 containerView.setNeedsLayout()
             case .notLoginWithAnswerField:
@@ -204,10 +213,10 @@ final class LoginViewController: UIViewController, CardWithBlurredBackground {
                 userInfoInputView.loginButton.snp.remakeConstraints { make in
                     make.width.centerX.equalTo(self.userInfoInputView.usernameField)
                     make.height.equalTo(34.0)
-                    make.bottom.equalTo(self.userInfoInputView.snp.bottom).offset(-12.0)
 
                     self.loginButtonTopConstraint = make.top.equalTo(self.userInfoInputView.answerField.snp.bottom).offset(12.0).constraint
                 }
+                userInfoInputView.webLoginButton.setTitle("使用网页登录（支持验证码）", for: .normal)
                 dynamicAnimator?.removeAllBehaviors()
                 containerView.setNeedsLayout()
             case .login:
@@ -221,10 +230,10 @@ final class LoginViewController: UIViewController, CardWithBlurredBackground {
                 userInfoInputView.loginButton.snp.remakeConstraints { make in
                     make.width.centerX.equalTo(self.userInfoInputView.usernameField)
                     make.height.equalTo(34.0)
-                    make.bottom.equalTo(self.userInfoInputView.snp.bottom).offset(-12.0)
 
                     self.loginButtonTopConstraint = make.top.equalTo(self.userInfoInputView.usernameField.snp.bottom).offset(12.0).constraint
                 }
+                userInfoInputView.webLoginButton.setTitle("网页安全验证 / 刷新 Cookie", for: .normal)
                 dynamicAnimator?.removeAllBehaviors()
                 containerView.setNeedsLayout()
             }
@@ -283,6 +292,8 @@ final class LoginViewController: UIViewController, CardWithBlurredBackground {
         userInfoInputView.loginButton.addTarget(self, action: #selector(LoginViewController.logIn(_:)), for: .touchUpInside)
         userInfoInputView.loginButton.backgroundColor = AppEnvironment.current.colorManager.colorForKey("login.button")
         userInfoInputView.loginButton.tintColor = AppEnvironment.current.colorManager.colorForKey("login.text")
+        userInfoInputView.webLoginButton.addTarget(self, action: #selector(LoginViewController.openWebLogin(_:)), for: .touchUpInside)
+        userInfoInputView.webLoginButton.tintColor = AppEnvironment.current.colorManager.colorForKey("login.text")
 
         containerView.addSubview(userInfoInputView)
         userInfoInputView.snp.makeConstraints { make in
@@ -357,6 +368,21 @@ extension LoginViewController {
         } else {
             AppEnvironment.current.eventTracker.logEvent("Log In")
             loginAction()
+        }
+    }
+
+    @objc func openWebLogin(_: UIButton) {
+        let mode: InAppWebAuthMode
+        if inLoginState() {
+            let base = AppEnvironment.current.serverAddress.main
+            let url = URL(string: base + "/forum.php") ?? URL(string: "https://stage1st.com/2b/forum.php")!
+            mode = .wafVerification(targetURL: url)
+        } else {
+            mode = .webLogin
+        }
+        let presenter = presentingViewController
+        dismiss(animated: true) {
+            WAFChallengeCoordinator.shared.presentManual(mode: mode, from: presenter, completion: nil)
         }
     }
 

@@ -18,6 +18,7 @@ public final class DiscuzClient: NSObject {
         self.baseURL = baseURL
         self.session = Session(
             configuration: configuration,
+            interceptor: WAFRequestInterceptor(),
             redirectHandler: Redirector(behavior: Redirector.Behavior.modify({ (task, request, response) -> URLRequest? in
                 if task.originalRequest?.url?.absoluteString == request.url?.absoluteString {
                     S1LogWarn("Redirect to self detected! request \(String(describing: task.originalRequest?.url?.absoluteString)) will redirect to \(String(describing: request.url?.absoluteString))")
@@ -47,6 +48,29 @@ public final class DiscuzClient: NSObject {
             }))
         )
         super.init()
+    }
+
+    func validatedRequest(
+        _ convertible: URLConvertible,
+        method: HTTPMethod = .get,
+        parameters: Parameters? = nil,
+        encoding: ParameterEncoding = URLEncoding.default,
+        headers: HTTPHeaders? = nil
+    ) -> DataRequest {
+        return session.request(convertible, method: method, parameters: parameters, encoding: encoding, headers: headers)
+            .validateNotWAF()
+    }
+}
+
+extension DataRequest {
+    @discardableResult
+    func validateNotWAF() -> Self {
+        return validate { request, response, data in
+            if WAFDetector.isWAFChallenge(requestURL: request?.url, response: response, data: data) {
+                return .failure(DiscuzError.wafChallengeRequired)
+            }
+            return .success(())
+        }
     }
 }
 

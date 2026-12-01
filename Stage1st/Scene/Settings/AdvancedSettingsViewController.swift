@@ -7,10 +7,12 @@
 //
 
 import QuickTableViewController
+import Ainoaibo
 
 final class AdvancedSettingsViewController: QuickTableViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
+        title = "高级设置"
     }
 
     override func viewWillAppear(_ animated: Bool) {
@@ -20,6 +22,35 @@ final class AdvancedSettingsViewController: QuickTableViewController {
 
     func updateTable() {
         let settings = AppEnvironment.current.settings
+
+        let connectionSection = Section(
+            title: "连接与安全验证",
+            rows: [
+                NavigationRow(
+                    text: "服务器域名",
+                    detailText: .subtitle(AppEnvironment.current.serverAddress.main),
+                    action: { [weak self] _ in self?.presentDomainSelector() }
+                ),
+                TapActionRow(
+                    text: "网页安全验证 / 同步 Cookie",
+                    action: { [weak self] _ in self?.openManualWAFVerification() }
+                ),
+                TapActionRow(
+                    text: "使用网页登录论坛",
+                    action: { [weak self] _ in self?.openWebLogin() }
+                ),
+                TapActionRow(
+                    text: "清除当前站点 Cookie",
+                    action: { [weak self] _ in self?.clearForumCookies() }
+                ),
+                NavigationRow(
+                    text: "查看运行日志",
+                    detailText: .none,
+                    action: { [weak self] _ in self?.openLogViewer() }
+                ),
+            ],
+            footer: "遇到论坛验证码拦截时，App 会自动弹出内置网页供手动验证并同步 Cookie；也可以在此手动切换域名或同步登录态。"
+        )
 
         let hideStickTopicsSection = Section(
             title: NSLocalizedString("AdvancedSettingsViewController.HideStickTopicsRow.header", comment: ""),
@@ -117,6 +148,7 @@ final class AdvancedSettingsViewController: QuickTableViewController {
         ))
 
         tableContents = [
+            connectionSection,
             hideStickTopicsSection,
             reverseFloorSection,
             shareWithoutImageSection,
@@ -126,6 +158,101 @@ final class AdvancedSettingsViewController: QuickTableViewController {
             showFilledBellIconSection,
             resetSection
         ]
+    }
+
+    private func presentDomainSelector() {
+        let current = AppEnvironment.current.serverAddress.main
+        let alert = UIAlertController(
+            title: "选择或自定义服务器域名",
+            message: "当前：\(current)",
+            preferredStyle: .actionSheet
+        )
+
+        for preset in ServerAddress.presets {
+            let title = (preset == current) ? "✓ \(preset)" : preset
+            alert.addAction(UIAlertAction(title: title, style: .default) { [weak self] _ in
+                AppEnvironment.current.updateCustomServerBaseURL(preset)
+                Toast.shared.post(message: "已切换域名：\(preset)", duration: .second(2.0))
+                self?.updateTable()
+            })
+        }
+
+        alert.addAction(UIAlertAction(title: "自定义域名…", style: .default) { [weak self] _ in
+            self?.presentCustomDomainInput()
+        })
+
+        if AppEnvironment.current.settings.customServerBaseURL.value != nil {
+            alert.addAction(UIAlertAction(title: "恢复默认域名", style: .destructive) { [weak self] _ in
+                AppEnvironment.current.updateCustomServerBaseURL(nil)
+                Toast.shared.post(message: "已恢复默认域名", duration: .second(2.0))
+                self?.updateTable()
+            })
+        }
+
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel, handler: nil))
+
+        if let popover = alert.popoverPresentationController {
+            popover.sourceView = view
+            popover.sourceRect = CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 1, height: 1)
+        }
+        present(alert, animated: true, completion: nil)
+    }
+
+    private func presentCustomDomainInput() {
+        let alert = UIAlertController(
+            title: "自定义服务器地址",
+            message: "请输入完整论坛地址（例如 https://stage1st.com/2b）",
+            preferredStyle: .alert
+        )
+        alert.addTextField { textField in
+            textField.placeholder = "https://stage1st.com/2b"
+            textField.text = AppEnvironment.current.serverAddress.main
+            textField.keyboardType = .URL
+            textField.autocorrectionType = .no
+            textField.autocapitalizationType = .none
+            textField.clearButtonMode = .whileEditing
+        }
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel, handler: nil))
+        alert.addAction(UIAlertAction(title: "保存", style: .default) { [weak self] _ in
+            guard let input = alert.textFields?.first?.text,
+                  let normalized = ServerAddress.normalizedBaseURL(input) else {
+                Toast.shared.post(message: "域名格式无效，请检查后重试", duration: .second(2.0))
+                return
+            }
+            AppEnvironment.current.updateCustomServerBaseURL(normalized)
+            Toast.shared.post(message: "已更新域名：\(normalized)", duration: .second(2.0))
+            self?.updateTable()
+        })
+        present(alert, animated: true, completion: nil)
+    }
+
+    private func openManualWAFVerification() {
+        let base = AppEnvironment.current.serverAddress.main
+        let targetURL = URL(string: base + "/forum.php") ?? URL(string: "https://stage1st.com/2b/forum.php")!
+        WAFChallengeCoordinator.shared.presentManual(mode: .wafVerification(targetURL: targetURL), from: self) { passed in
+            if passed {
+                Toast.shared.post(message: "Cookie 已同步", duration: .second(1.8))
+            }
+        }
+    }
+
+    private func openWebLogin() {
+        WAFChallengeCoordinator.shared.presentManual(mode: .webLogin, from: self) { passed in
+            if passed {
+                Toast.shared.post(message: "网页登录态已同步", duration: .second(1.8))
+            }
+        }
+    }
+
+    private func clearForumCookies() {
+        CookieSyncManager.shared.clearForumCookies {
+            Toast.shared.post(message: "已清除站点 Cookie", duration: .second(1.8))
+        }
+    }
+
+    private func openLogViewer() {
+        let logViewController = InMemoryLogViewController()
+        navigationController?.pushViewController(logViewController, animated: true)
     }
 
     private func resetDefaultSettings(_: Row) {

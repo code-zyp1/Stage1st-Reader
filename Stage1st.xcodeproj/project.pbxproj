@@ -10,6 +10,8 @@
 		2353682C2ADA69420446B6FE /* Pods_Stage1st.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 00E77CE7BA590B24D1F0029C /* Pods_Stage1st.framework */; };
 		366714091E4C4CD400813310 /* Forum.swift in Sources */ = {isa = PBXBuildFile; fileRef = 366714081E4C4CD400813310 /* Forum.swift */; };
 		3674BF411E763DE100629E25 /* Environment.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3674BF401E763DE100629E25 /* Environment.swift */; };
+		A10000012612010000000002 /* NetworkSessionPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000012612010000000001 /* NetworkSessionPolicy.swift */; };
+		A10000012612010000000004 /* WAFChallengeCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000012612010000000003 /* WAFChallengeCoordinator.swift */; };
 		36BE3F491E962126006C5984 /* ServerAddress.swift in Sources */ = {isa = PBXBuildFile; fileRef = 36BE3F481E962126006C5984 /* ServerAddress.swift */; };
 		36D1E8031E38773A0035E319 /* Pods-Stage1st-acknowledgements.plist in Resources */ = {isa = PBXBuildFile; fileRef = 36D1E8021E38773A0035E319 /* Pods-Stage1st-acknowledgements.plist */; };
 		860223521895051400A3E66E /* S1Global.m in Sources */ = {isa = PBXBuildFile; fileRef = 860223511895051400A3E66E /* S1Global.m */; };
@@ -144,6 +146,8 @@
 		00E77CE7BA590B24D1F0029C /* Pods_Stage1st.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = Pods_Stage1st.framework; sourceTree = BUILT_PRODUCTS_DIR; };
 		366714081E4C4CD400813310 /* Forum.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = Forum.swift; sourceTree = "<group>"; };
 		3674BF401E763DE100629E25 /* Environment.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = Environment.swift; sourceTree = "<group>"; };
+		A10000012612010000000001 /* NetworkSessionPolicy.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = NetworkSessionPolicy.swift; sourceTree = "<group>"; };
+		A10000012612010000000003 /* WAFChallengeCoordinator.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = WAFChallengeCoordinator.swift; sourceTree = "<group>"; };
 		36BE3F481E962126006C5984 /* ServerAddress.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = ServerAddress.swift; sourceTree = "<group>"; };
 		36D1E8021E38773A0035E319 /* Pods-Stage1st-acknowledgements.plist */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.plist.xml; name = "Pods-Stage1st-acknowledgements.plist"; path = "Pods/Target Support Files/Pods-Stage1st/Pods-Stage1st-acknowledgements.plist"; sourceTree = SOURCE_ROOT; };
 		4358B1D3313628BA0A5AAF21 /* Pods-Stage1st.debug.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-Stage1st.debug.xcconfig"; path = "Pods/Target Support Files/Pods-Stage1st/Pods-Stage1st.debug.xcconfig"; sourceTree = "<group>"; };
@@ -493,6 +497,7 @@
 			isa = PBXGroup;
 			children = (
 				866756AA21DB951B00D71479 /* DiscuzClient */,
+				A10000012612010000000005 /* Network */,
 				8634ADA11FAAEF0C004A9CB7 /* Navigation */,
 				86A5AD871B56BAAE00E80790 /* Database */,
 				860F11C61E4EC21E00875AB9 /* DataCenter.swift */,
@@ -521,6 +526,15 @@
 				8607E40B1D8EFEE0009B16D8 /* CacheDatabaseManager.swift */,
 			);
 			path = Database;
+			sourceTree = "<group>";
+		};
+		A10000012612010000000005 /* Network */ = {
+			isa = PBXGroup;
+			children = (
+				A10000012612010000000001 /* NetworkSessionPolicy.swift */,
+				A10000012612010000000003 /* WAFChallengeCoordinator.swift */,
+			);
+			path = Network;
 			sourceTree = "<group>";
 		};
 		86B464AF218DB3C3002C2A66 /* Transformers */ = {
@@ -1025,6 +1039,8 @@
 				860F11C71E4EC21E00875AB9 /* DataCenter.swift in Sources */,
 				86B464AC218DB366002C2A66 /* StringBoolTransformer.swift in Sources */,
 				3674BF411E763DE100629E25 /* Environment.swift in Sources */,
+				A10000012612010000000002 /* NetworkSessionPolicy.swift in Sources */,
+				A10000012612010000000004 /* WAFChallengeCoordinator.swift in Sources */,
 				8605735B1B762C3B00C70781 /* MyDatabaseObject.m in Sources */,
 				8634ADED1FAAF3C2004A9CB7 /* Gagat.swift in Sources */,
 				86654BFF217C61D500F50A90 /* RawNoticeList.swift in Sources */,

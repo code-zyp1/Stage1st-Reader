@@ -1,0 +1,261 @@
+//
+//  NetworkSessionPolicy.swift
+//  Stage1st
+//
+//  Unified User-Agent, cookie synchronization between WKWebView and HTTPCookieStorage,
+//  and WAF/CAPTCHA HTML challenge detection.
+//
+
+import Foundation
+import WebKit
+
+enum NetworkSessionPolicy {
+    /// Unified modern mobile Safari User-Agent shared across Alamofire, WKWebView, and image downloader
+    /// so WAF cookies bound to User-Agent remain valid across all components.
+    static let unifiedUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.6 Mobile/15E148 Safari/604.1"
+
+    static let defaultAcceptLanguage = "zh-CN,zh-Hans;q=0.9,en;q=0.8"
+
+    static func makeDefaultSessionConfiguration() -> URLSessionConfiguration {
+        let configuration = URLSessionConfiguration.default
+        configuration.httpCookieStorage = HTTPCookieStorage.shared
+        configuration.httpShouldSetCookies = true
+        configuration.httpCookieAcceptPolicy = .always
+        var headers = configuration.httpAdditionalHeaders ?? [:]
+        headers["User-Agent"] = unifiedUserAgent
+        headers["Accept-Language"] = defaultAcceptLanguage
+        configuration.httpAdditionalHeaders = headers
+        return configuration
+    }
+
+    static func currentBaseHost() -> String? {
+        return URL(string: AppEnvironment.current.serverAddress.main)?.host
+    }
+
+    static func rootDomain(from host: String) -> String {
+        let parts = host.lowercased().split(separator: ".")
+        guard parts.count >= 2 else { return host.lowercased() }
+        return parts.suffix(2).joined(separator: ".")
+    }
+
+    static func cookieMatchesCurrentForum(_ cookie: HTTPCookie, baseURLString: String? = nil) -> Bool {
+        let targetBase = baseURLString ?? AppEnvironment.current.serverAddress.main
+        guard let host = URL(string: targetBase)?.host?.lowercased() else {
+            return false
+        }
+        let root = rootDomain(from: host)
+        let cookieDomain = cookie.domain.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        return cookieDomain == host || cookieDomain == root || host.hasSuffix("." + cookieDomain) || cookieDomain.hasSuffix("." + root)
+    }
+}
+
+// MARK: - Cookie Synchronization & Persistence
+
+final class CookieSyncManager {
+    static let shared = CookieSyncManager()
+
+    private let persistedCookiesKey = "Stage1st.PersistedForumCookies.v1"
+
+    private init() {}
+
+    /// Sync cookies from WKWebsiteDataStore into HTTPCookieStorage.shared and persist them.
+    func syncWebKitToSharedStorage(for baseURLString: String? = nil, completion: (() -> Void)? = nil) {
+        DispatchQueue.main.async {
+            let cookieStore = WKWebsiteDataStore.default().httpCookieStore
+            cookieStore.getAllCookies { [weak self] cookies in
+                guard let self = self else {
+                    completion?()
+                    return
+                }
+                let matched = cookies.filter { NetworkSessionPolicy.cookieMatchesCurrentForum($0, baseURLString: baseURLString) }
+                let storage = AppEnvironment.current.cookieStorage
+                for cookie in matched {
+                    storage.setCookie(cookie)
+                }
+                self.persistSharedCookies(for: baseURLString)
+                S1LogInfo("[CookieSync] Synced \(matched.count) cookies from WKWebView to HTTPCookieStorage")
+                DispatchQueue.main.async {
+                    completion?()
+                }
+            }
+        }
+    }
+
+    /// Sync cookies from HTTPCookieStorage.shared into WKWebsiteDataStore before opening in-app browser.
+    func syncSharedStorageToWebKit(for baseURLString: String? = nil, completion: (() -> Void)? = nil) {
+        DispatchQueue.main.async {
+            let storage = AppEnvironment.current.cookieStorage
+            let matched = (storage.cookies ?? []).filter {
+                NetworkSessionPolicy.cookieMatchesCurrentForum($0, baseURLString: baseURLString)
+            }
+            guard !matched.isEmpty else {
+                completion?()
+                return
+            }
+
+            let cookieStore = WKWebsiteDataStore.default().httpCookieStore
+            let group = DispatchGroup()
+            for cookie in matched {
+                group.enter()
+                cookieStore.setCookie(cookie) {
+                    group.leave()
+                }
+            }
+            group.notify(queue: .main) {
+                S1LogDebug("[CookieSync] Synced \(matched.count) cookies from HTTPCookieStorage to WKWebView")
+                completion?()
+            }
+        }
+    }
+
+    /// Persist forum cookies to UserDefaults so valid WAF/login cookies survive app restarts.
+    func persistSharedCookies(for baseURLString: String? = nil) {
+        let storage = AppEnvironment.current.cookieStorage
+        let now = Date()
+        let matched = (storage.cookies ?? []).filter { cookie in
+            guard NetworkSessionPolicy.cookieMatchesCurrentForum(cookie, baseURLString: baseURLString) else {
+                return false
+            }
+            if let expires = cookie.expiresDate, expires < now {
+                return false
+            }
+            return true
+        }
+
+        let serialized: [[String: Any]] = matched.compactMap { cookie in
+            guard let properties = cookie.properties else { return nil }
+            var dict = [String: Any]()
+            for (key, value) in properties {
+                if value is String || value is NSNumber || value is Date {
+                    dict[key.rawValue] = value
+                } else if let url = value as? URL {
+                    dict[key.rawValue] = url.absoluteString
+                }
+            }
+            return dict
+        }
+
+        UserDefaults.standard.set(serialized, forKey: persistedCookiesKey)
+    }
+
+    /// Restore persisted cookies at launch if missing in HTTPCookieStorage.
+    func restorePersistedCookiesIfNeeded() {
+        guard let serialized = UserDefaults.standard.array(forKey: persistedCookiesKey) as? [[String: Any]] else {
+            return
+        }
+        let storage = AppEnvironment.current.cookieStorage
+        let now = Date()
+        var restoredCount = 0
+        for raw in serialized {
+            var props = [HTTPCookiePropertyKey: Any]()
+            for (key, value) in raw {
+                props[HTTPCookiePropertyKey(key)] = value
+            }
+            if let cookie = HTTPCookie(properties: props) {
+                if let expires = cookie.expiresDate, expires < now {
+                    continue
+                }
+                storage.setCookie(cookie)
+                restoredCount += 1
+            }
+        }
+        if restoredCount > 0 {
+            S1LogInfo("[CookieSync] Restored \(restoredCount) persisted cookies")
+        }
+    }
+
+    /// Clear all forum cookies in both HTTPCookieStorage and WKWebsiteDataStore.
+    func clearForumCookies(for baseURLString: String? = nil, completion: (() -> Void)? = nil) {
+        let storage = AppEnvironment.current.cookieStorage
+        for cookie in storage.cookies ?? [] where NetworkSessionPolicy.cookieMatchesCurrentForum(cookie, baseURLString: baseURLString) {
+            storage.deleteCookie(cookie)
+        }
+        UserDefaults.standard.removeObject(forKey: persistedCookiesKey)
+
+        DispatchQueue.main.async {
+            let cookieStore = WKWebsiteDataStore.default().httpCookieStore
+            cookieStore.getAllCookies { cookies in
+                let group = DispatchGroup()
+                for cookie in cookies where NetworkSessionPolicy.cookieMatchesCurrentForum(cookie, baseURLString: baseURLString) {
+                    group.enter()
+                    cookieStore.delete(cookie) {
+                        group.leave()
+                    }
+                }
+                group.notify(queue: .main) {
+                    S1LogInfo("[CookieSync] Cleared forum cookies")
+                    completion?()
+                }
+            }
+        }
+    }
+}
+
+// MARK: - WAF / CAPTCHA Detection
+
+enum WAFDetector {
+    private static let wafMarkers: [String] = [
+        "_waf_is_mobile",
+        "window._waf_",
+        "acw_sc__v",
+        "aliyun_waf",
+        "cf-browser-verification",
+        "__cf_chl",
+        "challenge-platform",
+        "g-recaptcha",
+        "h-captcha",
+        "turnstile",
+        "人机验证",
+        "安全验证",
+        "访问验证",
+        "滑动验证",
+        "请完成安全验证",
+        "正在检查您的浏览器",
+    ]
+
+    static func isWAFChallenge(requestURL: URL?, response: HTTPURLResponse?, data: Data?) -> Bool {
+        let statusCode = response?.statusCode ?? 0
+        let mimeType = (response?.mimeType ?? "").lowercased()
+        let isMobileAPI = requestURL?.path.contains("/api/mobile/") == true
+
+        let bodyPreview: String
+        if let data = data, !data.isEmpty {
+            let prefixData = data.prefix(8192)
+            bodyPreview = String(data: prefixData, encoding: .utf8)
+                ?? String(data: prefixData, encoding: .ascii)
+                ?? ""
+        } else {
+            bodyPreview = ""
+        }
+
+        let trimmed = bodyPreview.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lowercased = trimmed.lowercased()
+
+        // Explicit WAF/CAPTCHA markers in body
+        for marker in wafMarkers {
+            if lowercased.contains(marker.lowercased()) {
+                return true
+            }
+        }
+
+        // Mobile API endpoints always return JSON; receiving HTML or challenge status indicates WAF interception
+        if isMobileAPI {
+            if mimeType.contains("text/html") {
+                return true
+            }
+            if lowercased.hasPrefix("<!doctype") || lowercased.hasPrefix("<html") || lowercased.hasPrefix("<script") {
+                return true
+            }
+            if [403, 405, 429, 503, 520, 521, 522, 523, 524, 525].contains(statusCode) && !lowercased.hasPrefix("{") {
+                return true
+            }
+        }
+
+        // Non-API endpoints (forum.php / misc.php) with blocking status and HTML challenge
+        if [403, 405, 429, 503].contains(statusCode) && (mimeType.contains("text/html") || lowercased.hasPrefix("<!doctype") || lowercased.hasPrefix("<html")) {
+            return true
+        }
+
+        return false
+    }
+}

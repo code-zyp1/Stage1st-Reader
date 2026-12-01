@@ -32,6 +32,41 @@ class ServerAddress: NSObject, NSCoding {
     /// Used to find out latest server address data.
     let lastUpdateDate: Date
 
+    static let presets: [String] = [
+        "https://stage1st.com/2b",
+        "https://bbs.saraba1st.com/2b",
+    ]
+
+    static func normalizedBaseURL(_ raw: String) -> String? {
+        var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if !trimmed.lowercased().hasPrefix("http://") && !trimmed.lowercased().hasPrefix("https://") {
+            trimmed = "https://" + trimmed
+        }
+        while trimmed.hasSuffix("/") {
+            trimmed.removeLast()
+        }
+        guard let url = URL(string: trimmed), url.host != nil else {
+            return nil
+        }
+        return trimmed
+    }
+
+    static func custom(baseURL: String) -> ServerAddress {
+        let normalized = normalizedBaseURL(baseURL) ?? `default`.main
+        var knownUsed = `default`.used
+        for candidate in [`default`.main, "https://stage1st.com/2b", "https://bbs.saraba1st.com/2b"] where !knownUsed.contains(candidate) {
+            knownUsed.append(candidate)
+        }
+        return ServerAddress(
+            main: normalized,
+            page: normalized,
+            api: normalized,
+            used: knownUsed,
+            lastUpdateDate: Date()
+        )
+    }
+
     static let `default` = ServerAddress(
         main: "https://stage1st.com/2b",
         page: "https://stage1st.com/2b",
@@ -42,6 +77,8 @@ class ServerAddress: NSObject, NSCoding {
             "http://bbs.stage1.cc",
             "http://119.23.22.79",
             "https://bbs.saraba1st.com",
+            "https://bbs.saraba1st.com/2b",
+            "https://stage1st.com/2b",
         ],
         lastUpdateDate: DateComponents(
             calendar: Calendar.current,

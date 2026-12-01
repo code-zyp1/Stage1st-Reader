@@ -14,7 +14,7 @@ class WebKitImageDownloader: NSObject {
 
     private lazy var session = {
         URLSession(
-            configuration: .default,
+            configuration: NetworkSessionPolicy.makeDefaultSessionConfiguration(),
             delegate: self,
             delegateQueue: self.delegateQueue
         )
@@ -49,6 +49,10 @@ extension WebKitImageDownloader: WKURLSchemeHandler {
         }
 
         request.url = URL(string: urlString.s1_replace(pattern: "^image", with: "http"))
+        request.setValue(NetworkSessionPolicy.unifiedUserAgent, forHTTPHeaderField: "User-Agent")
+        if request.value(forHTTPHeaderField: "Referer") == nil {
+            request.setValue(AppEnvironment.current.serverAddress.main + "/", forHTTPHeaderField: "Referer")
+        }
 
         let dataTask = self.session.dataTask(with: request)
         self.taskMap[dataTask] = urlSchemeTask as Any

@@ -48,6 +48,7 @@ class WebViewController: UIViewController, WKNavigationDelegate, WKUIDelegate {
         webView.scrollView.backgroundColor = .clear
         webView.scrollView.indicatorStyle = .default
         webView.isOpaque = false
+        webView.customUserAgent = NetworkSessionPolicy.unifiedUserAgent
         webView.navigationDelegate = self
         webView.uiDelegate = self
         let progressObserver = webView.observe(\.estimatedProgress, options: [.new]) { [weak self] (webView, change) in
@@ -212,6 +213,7 @@ class WebViewController: UIViewController, WKNavigationDelegate, WKUIDelegate {
 extension WebViewController {
     @objc func _dismiss() {
         isDismissalOrdered = true
+        CookieSyncManager.shared.syncWebKitToSharedStorage()
         self.dismiss(animated: true, completion: nil)
     }
 

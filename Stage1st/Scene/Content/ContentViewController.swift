@@ -407,7 +407,31 @@ extension ContentViewController {
 
 // MARK: - Actions
 extension ContentViewController {
+    private func animateToolbarControl(_ view: UIView?) {
+        guard let target = view else { return }
+        let feedback = UIImpactFeedbackGenerator(style: .light)
+        feedback.impactOccurred()
+        UIView.animate(withDuration: 0.08, animations: {
+            target.transform = CGAffineTransform(scaleX: 0.88, y: 0.88)
+        }, completion: { _ in
+            UIView.animate(
+                withDuration: 0.22,
+                delay: 0,
+                usingSpringWithDamping: 0.68,
+                initialSpringVelocity: 0.4,
+                options: [.allowUserInteraction],
+                animations: {
+                    target.transform = .identity
+                },
+                completion: nil
+            )
+        })
+    }
+
     @objc func back(sender: Any?) {
+        if let button = sender as? UIButton {
+            animateToolbarControl(button)
+        }
         if viewModel.isInFirstPage() {
             _ = navigationController?.popViewController(animated: true)
         } else {
@@ -423,6 +447,9 @@ extension ContentViewController {
     }
 
     @objc func forward(sender: Any?) {
+        if let button = sender as? UIButton {
+            animateToolbarControl(button)
+        }
         switch (viewModel.isInLastPage(), webView.s1_atBottom()) {
         case (true, false):
             webView.s1_scrollToBottom(animated: true)
@@ -447,6 +474,7 @@ extension ContentViewController {
             return
         }
 
+        animateToolbarControl(backButton)
         scrollType = .restorePosition
         _hook_preChangeCurrentPage()
         viewModel.currentPage.value = 1
@@ -460,6 +488,7 @@ extension ContentViewController {
             return
         }
 
+        animateToolbarControl(forwardButton)
         scrollType = .restorePosition
         _hook_preChangeCurrentPage()
         viewModel.currentPage.value = max(viewModel.totalPages.value, 1)

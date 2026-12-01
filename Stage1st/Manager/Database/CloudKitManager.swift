@@ -26,7 +26,7 @@ private let Key_serverChangeToken = "serverChangeToken"
 private let cloudKitManagerVersion = 1
 
 class CloudKitManager: NSObject {
-    let cloudKitContainer: CKContainer
+    let cloudKitContainer: CKContainer?
     let databaseManager: DatabaseManager
     let databaseConnection: YapDatabaseConnection
     let cloudKitExtension: YapDatabaseCloudKit
@@ -60,6 +60,10 @@ class CloudKitManager: NSObject {
     private var bag = Set<AnyCancellable>()
 
     func updateAccountStatus() {
+        guard let cloudKitContainer = cloudKitContainer else {
+            accountStatus.value = .noAccount
+            return
+        }
         cloudKitContainer.accountStatus { [weak self] (accountStatus, error) in
             guard let strongSelf = self else { return }
             strongSelf.accountStatus.value = accountStatus
@@ -72,7 +76,7 @@ class CloudKitManager: NSObject {
 
     // swiftlint:disable cyclomatic_complexity
     init(
-        cloudkitContainer: CKContainer,
+        cloudkitContainer: CKContainer?,
         databaseManager: DatabaseManager
     ) {
         self.cloudKitContainer = cloudkitContainer
@@ -307,6 +311,11 @@ private extension CloudKitManager {
             return
         }
 
+        guard let cloudKitContainer = cloudKitContainer else {
+            S1LogInfo("identifyUser skipped: CloudKit disabled.")
+            return
+        }
+
         cloudKitContainer.fetchUserRecordID { (userRecordID, error) in
             self.queue.async { [weak self] in
                 if let userRecordID = userRecordID {
@@ -377,7 +386,7 @@ private extension CloudKitManager {
             }
         }
 
-        cloudKitContainer.privateCloudDatabase.add(modifyRecordZonesOperation)
+        cloudKitContainer?.privateCloudDatabase.add(modifyRecordZonesOperation)
     }
 
     func createZoneSubscriptionIfNecessary() {
@@ -429,7 +438,7 @@ private extension CloudKitManager {
             }
         }
 
-        cloudKitContainer.privateCloudDatabase.add(modifySubscriptionsOperation)
+        cloudKitContainer?.privateCloudDatabase.add(modifySubscriptionsOperation)
     }
 
     func fetchRecordChange(completion: @escaping (S1CloudKitFetchResult) -> Void) {
@@ -573,6 +582,10 @@ private extension CloudKitManager {
             }
         }
 
+        guard let cloudKitContainer = cloudKitContainer else {
+            completion(.noData)
+            return
+        }
         cloudKitContainer.privateCloudDatabase.add(fetchOperation)
     }
 }

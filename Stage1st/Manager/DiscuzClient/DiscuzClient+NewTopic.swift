@@ -47,7 +47,7 @@ public extension DiscuzClient {
             bodyParameters["allownoticeauthor"] = "1"
         }
 
-        return session.request(urlString, method: .post, parameters: bodyParameters)
+        return validatedRequest(urlString, method: .post, parameters: bodyParameters)
             .responseString { response in
                 completion(response.result)
         }

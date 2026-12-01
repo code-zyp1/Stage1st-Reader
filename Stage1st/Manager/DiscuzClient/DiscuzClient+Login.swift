@@ -45,12 +45,15 @@ public extension DiscuzClient {
             }
         }
 
-        return session.request(baseURL() + "/api/mobile/index.php", parameters: parameters).responseDecodable { (response: AFDataResponse<CheckLoginTypeResult>) in
+        return validatedRequest(baseURL() + "/api/mobile/index.php", parameters: parameters).responseDecodable { (response: AFDataResponse<CheckLoginTypeResult>) in
             switch response.result {
             case let .success(result):
                 hasSeccodeBlock(result.variables.sechash)
             case let .failure(error):
-                if case AFError.responseSerializationFailed = error {
+                if let underlying = error.underlyingError as? DiscuzError,
+                   case .wafChallengeCancelled = underlying {
+                    failureBlock(underlying)
+                } else if case AFError.responseSerializationFailed = error {
                     noSechashBlock()
                 } else {
                     failureBlock(error)
@@ -115,7 +118,7 @@ public extension DiscuzClient {
             }
         }
 
-        return session.request(URLString, method: .post, parameters: bodyParameters, encoding: MultipartFormEncoding.default)
+        return validatedRequest(URLString, method: .post, parameters: bodyParameters, encoding: MultipartFormEncoding.default)
             .responseDecodable { (response: AFDataResponse<LoginOperationResult>) in
                 switch response.result {
                 case .success(let operationResult):
@@ -149,7 +152,7 @@ public extension DiscuzClient {
             "mobile": "no",
             "sechash": sechash
         ]
-        return session.request(baseURL() + "/api/mobile/index.php", parameters: parameters).responseData { response in
+        return validatedRequest(baseURL() + "/api/mobile/index.php", parameters: parameters).responseData { response in
             switch response.result {
             case let .success(imageData):
                 guard let image = UIImage(data: imageData) else {

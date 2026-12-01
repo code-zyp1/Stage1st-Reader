@@ -49,7 +49,7 @@ class Environment: NSObject {
         forumName: String = "Stage1st",
         databaseName: String = "Stage1stYap.sqlite",
         cacheDatabaseName: String = "Cache.sqlite",
-        sessionConfiguration: URLSessionConfiguration = URLSessionConfiguration.af.default,
+        sessionConfiguration: URLSessionConfiguration = NetworkSessionPolicy.makeDefaultSessionConfiguration(),
         cookieStorage: HTTPCookieStorage = HTTPCookieStorage.shared,
         settings: Stage1stSettings = Stage1stSettings(defaults: UserDefaults.standard),
         reachability: Reachability = Reachability.forInternetConnection()
@@ -77,18 +77,29 @@ class Environment: NSObject {
         eventTracker = S1EventTracker()
         cacheDatabaseManager = CacheDatabaseManager(path: Self.cacheDatabasePath(with: cacheDatabaseName))
 
-        let serverAddress = if let cachedServerAddress = cacheDatabaseManager.serverAddress(), cachedServerAddress.isPrefered(to: ServerAddress.default) {
-            cachedServerAddress
+        let resolvedServerAddress: ServerAddress
+        if let customURL = settings.customServerBaseURL.value,
+           let normalized = ServerAddress.normalizedBaseURL(customURL) {
+            resolvedServerAddress = ServerAddress.custom(baseURL: normalized)
+        } else if let cachedServerAddress = cacheDatabaseManager.serverAddress(),
+                  cachedServerAddress.isPrefered(to: ServerAddress.default) {
+            resolvedServerAddress = cachedServerAddress
         } else {
-            ServerAddress.default
+            resolvedServerAddress = ServerAddress.default
         }
-        self.serverAddress = serverAddress
+        self.serverAddress = resolvedServerAddress
 
-        apiService = DiscuzClient(baseURL: { serverAddress.api }, configuration: sessionConfiguration)
+        var dynamicBaseURL: () -> String = { resolvedServerAddress.api }
+        apiService = DiscuzClient(baseURL: { dynamicBaseURL() }, configuration: sessionConfiguration)
         webKitImageDownloader = WebKitImageDownloader(name: "ImageDownloader")
 
         databaseManager = DatabaseManager(name: databaseName)
-        cloudkitManager = CloudKitManager(cloudkitContainer: CKContainer.default(), databaseManager: databaseManager)
+        #if SIDELOAD_BUILD
+        let container: CKContainer? = nil
+        #else
+        let container: CKContainer? = CKContainer.default()
+        #endif
+        cloudkitManager = CloudKitManager(cloudkitContainer: container, databaseManager: databaseManager)
         databaseAdapter = S1YapDatabaseAdapter(database: databaseManager)
 
         dataCenter = DataCenter(
@@ -96,6 +107,23 @@ class Environment: NSObject {
             databaseManager: databaseManager,
             cacheDatabaseManager: cacheDatabaseManager
         )
+
+        super.init()
+
+        dynamicBaseURL = { [weak self] in
+            self?.serverAddress.api ?? ServerAddress.default.api
+        }
+    }
+
+    func updateCustomServerBaseURL(_ rawURL: String?) {
+        if let rawURL = rawURL, let normalized = ServerAddress.normalizedBaseURL(rawURL) {
+            settings.customServerBaseURL.value = normalized
+            serverAddress = ServerAddress.custom(baseURL: normalized)
+        } else {
+            settings.customServerBaseURL.value = nil
+            serverAddress = ServerAddress.default
+        }
+        S1LogInfo("[ServerAddress] Switched active server address to \(serverAddress.main)")
     }
 
     static func databasePath(with name: String) -> String {

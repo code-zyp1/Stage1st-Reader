@@ -35,6 +35,7 @@ extension DefaultsKeys {
     static let previousWebKitCacheCleaningDate = DefaultsKey<Date>("PreviousWebKitCacheCleaningDate")
     static let lastDailyTaskDate = DefaultsKey<[String: Date]>("lastDailyTaskDate")
     static let postPerPage = DefaultsKey<Int>("postPerPage")
+    static let customServerBaseURL = DefaultsKey<String>("customServerBaseURL")
 }
 
 class Stage1stSettings: DefaultsBasedSettings {
@@ -65,6 +66,7 @@ class Stage1stSettings: DefaultsBasedSettings {
     let enableOpenPasteboardLink: CurrentValueSubject<Bool, Never> = CurrentValueSubject(true)
     let showFilledBellIcon: CurrentValueSubject<Bool, Never> = CurrentValueSubject(true)
     let postPerPage: CurrentValueSubject<Int, Never> = CurrentValueSubject(40)
+    let customServerBaseURL: CurrentValueSubject<String?, Never> = CurrentValueSubject(nil)
 
     // Cleaning
     let previousWebKitCacheCleaningDate: CurrentValueSubject<Date?, Never> = CurrentValueSubject(nil)
@@ -238,7 +240,7 @@ class Stage1stSettings: DefaultsBasedSettings {
         // Settings
         bind(property: displayImage, to: .displayImage, defaultValue: true)
         bind(property: removeTails, to: .removeTails, defaultValue: true)
-        bind(property: precacheNextPage, to: .precacheNextPage, defaultValue: true)
+        bind(property: precacheNextPage, to: .precacheNextPage, defaultValue: false)
         bind(property: forcePortraitForPhone, to: .forcePortraitForPhone, defaultValue: true)
         bind(property: nightMode, to: .nightMode, defaultValue: false)
         bind(property: manualControlInterfaceStyle, to: .manualControlInterfaceStyle, defaultValue: false)
@@ -255,6 +257,7 @@ class Stage1stSettings: DefaultsBasedSettings {
         bind(property: enableOpenPasteboardLink, to: .enableOpenPasteboardLink, defaultValue: true)
         bind(property: showFilledBellIcon, to: .showFilledBellIcon, defaultValue: true)
         bind(property: postPerPage, to: .postPerPage, defaultValue: 40)
+        bind(property: customServerBaseURL, to: .customServerBaseURL)
 
         // Cleaning
         bind(property: previousWebKitCacheCleaningDate, to: .previousWebKitCacheCleaningDate)
