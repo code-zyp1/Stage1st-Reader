@@ -45,7 +45,7 @@ private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
         self.target = target
     }
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-        target?.userContentController(userContentController, didReceive: message)
+        target?.userContentController(userContentController, didReceive message)
     }
 }
 
@@ -53,6 +53,7 @@ final class WebKitBridgeTransport: NSObject {
     static let shared = WebKitBridgeTransport()
 
     private let bridgeHandlerName = "s1Bridge"
+    private let postVerifyBackoffDelays: [TimeInterval] = [0.8, 1.5, 3.0]
     private let hiddenContainerView: UIView
     private(set) var sharedWebView: WKWebView
 
@@ -104,7 +105,6 @@ final class WebKitBridgeTransport: NSObject {
         hiddenContainerView.addSubview(sharedWebView)
     }
 
-    /// Borrow the shared WKWebView for visible user verification or web login.
     func borrowWebViewForUI() -> WKWebView {
         isBorrowedForUI = true
         isBootstrappingOrigin = false
@@ -113,7 +113,6 @@ final class WebKitBridgeTransport: NSObject {
         return sharedWebView
     }
 
-    /// Return the shared WKWebView after the user closes the verification / web login sheet.
     func returnWebViewFromUI(passed: Bool) {
         isBorrowedForUI = false
         attachWebViewToHiddenContainer()
@@ -129,7 +128,10 @@ final class WebKitBridgeTransport: NSObject {
                 isOriginReady = false
                 currentOriginBase = nil
             }
-            drainOriginWaiters(with: .success(()))
+            // Wait briefly so newly issued ESA edge cookies settle before replaying queued fetches.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in
+                self?.drainOriginWaiters(with: .success(()))
+            }
         } else {
             drainOriginWaiters(with: .failure(DiscuzError.wafChallengeCancelled))
         }
@@ -149,19 +151,18 @@ final class WebKitBridgeTransport: NSObject {
         urlString: String,
         method: String = "GET",
         formParameters: [String: String]? = nil,
-        retryCount: Int = 0,
         completion: @escaping (Result<WebKitHTTPResponse, Error>) -> Void
     ) -> WebKitBridgeTask {
         let task = WebKitBridgeTask()
         DispatchQueue.main.async { [weak self] in
-            guard let self = self else { return }
-            self.executeFetch(
+            self?.executeFetch(
                 task: task,
                 urlString: urlString,
                 method: method,
                 formParameters: formParameters,
                 multipartPayload: nil,
-                retryCount: retryCount,
+                didPromptWAF: false,
+                backoffRound: 0,
                 completion: completion
             )
         }
@@ -176,27 +177,25 @@ final class WebKitBridgeTransport: NSObject {
         fileName: String,
         mimeType: String,
         fileData: Data,
-        retryCount: Int = 0,
         completion: @escaping (Result<WebKitHTTPResponse, Error>) -> Void
     ) -> WebKitBridgeTask {
         let task = WebKitBridgeTask()
-        let base64 = fileData.base64EncodedString()
         let payload: [String: Any] = [
             "fields": fields,
             "fileFieldName": fileFieldName,
             "fileName": fileName,
             "mimeType": mimeType,
-            "fileBase64": base64,
+            "fileBase64": fileData.base64EncodedString(),
         ]
         DispatchQueue.main.async { [weak self] in
-            guard let self = self else { return }
-            self.executeFetch(
+            self?.executeFetch(
                 task: task,
                 urlString: urlString,
                 method: "POST",
                 formParameters: nil,
                 multipartPayload: payload,
-                retryCount: retryCount,
+                didPromptWAF: false,
+                backoffRound: 0,
                 completion: completion
             )
         }
@@ -211,7 +210,8 @@ final class WebKitBridgeTransport: NSObject {
         method: String,
         formParameters: [String: String]?,
         multipartPayload: [String: Any]?,
-        retryCount: Int,
+        didPromptWAF: Bool,
+        backoffRound: Int,
         completion: @escaping (Result<WebKitHTTPResponse, Error>) -> Void
     ) {
         if task.isCancelled {
@@ -236,7 +236,8 @@ final class WebKitBridgeTransport: NSObject {
                     method: method,
                     formParameters: formParameters,
                     multipartPayload: multipartPayload,
-                    retryCount: retryCount,
+                    didPromptWAF: didPromptWAF,
+                    backoffRound: backoffRound,
                     completion: completion
                 )
             }
@@ -266,8 +267,8 @@ final class WebKitBridgeTransport: NSObject {
         isBootstrappingOrigin = true
         ensureHiddenContainerInWindow()
 
-        let bootstrapURL = URL(string: expectedBase + "/forum.php") ?? URL(string: "https://stage1st.com/2b/forum.php")!
-        S1LogInfo("[WebKitBridge] Bootstrapping same-origin context at \(bootstrapURL.absoluteString)")
+        let bootstrapURL = NetworkSessionPolicy.wafVerifyURL()
+        S1LogInfo("[WebKitBridge] Bootstrapping lightweight same-origin context at \(bootstrapURL.absoluteString)")
         sharedWebView.load(URLRequest(url: bootstrapURL))
     }
 
@@ -285,7 +286,8 @@ final class WebKitBridgeTransport: NSObject {
         method: String,
         formParameters: [String: String]?,
         multipartPayload: [String: Any]?,
-        retryCount: Int,
+        didPromptWAF: Bool,
+        backoffRound: Int,
         completion: @escaping (Result<WebKitHTTPResponse, Error>) -> Void
     ) {
         let requestID = UUID().uuidString
@@ -324,36 +326,92 @@ final class WebKitBridgeTransport: NSObject {
                     headerFields: ["Content-Type": response.contentType]
                 )
                 if WAFDetector.isWAFChallenge(requestURL: response.url ?? URL(string: urlString), response: fakeHTTPResponse, data: response.data) {
-                    S1LogWarn("[WebKitBridge] WAF hit url=\(urlString) status=\(response.statusCode) ct=\(response.contentType) preview=\(response.bodyText.prefix(120))")
-                    if retryCount < 1 {
-                        WAFChallengeCoordinator.shared.handleWAFChallenge(targetURL: URL(string: urlString), alreadyLoadedInSharedWebView: false) { [weak self] passed in
-                            guard let self = self else { return }
-                            if passed {
-                                self.executeFetch(
-                                    task: task,
-                                    urlString: urlString,
-                                    method: method,
-                                    formParameters: formParameters,
-                                    multipartPayload: multipartPayload,
-                                    retryCount: retryCount + 1,
-                                    completion: completion
-                                )
-                            } else {
-                                completion(.failure(DiscuzError.wafChallengeCancelled))
-                            }
-                        }
-                    } else {
-                        completion(.failure(DiscuzError.wafChallengeRequired))
-                    }
+                    self.handleWAFResponse(
+                        task: task,
+                        urlString: urlString,
+                        method: method,
+                        formParameters: formParameters,
+                        multipartPayload: multipartPayload,
+                        response: response,
+                        didPromptWAF: didPromptWAF,
+                        backoffRound: backoffRound,
+                        completion: completion
+                    )
                     return
                 }
+                S1LogDebug("[WebKitBridge] OK \(response.statusCode) \(urlString) len=\(response.bodyText.count)")
                 completion(.success(response))
             case let .failure(error):
                 completion(.failure(error))
             }
         }
 
-        let script = """
+        let script = buildFetchScript(jsonLiteral: jsonLiteral)
+        sharedWebView.evaluateJavaScript(script) { [weak self] _, error in
+            if let error = error, let cb = self?.pendingFetchCallbacks.removeValue(forKey: requestID) {
+                cb(.failure(error))
+            }
+        }
+    }
+
+    private func handleWAFResponse(
+        task: WebKitBridgeTask,
+        urlString: String,
+        method: String,
+        formParameters: [String: String]?,
+        multipartPayload: [String: Any]?,
+        response: WebKitHTTPResponse,
+        didPromptWAF: Bool,
+        backoffRound: Int,
+        completion: @escaping (Result<WebKitHTTPResponse, Error>) -> Void
+    ) {
+        S1LogWarn("[WebKitBridge] WAF hit url=\(urlString) status=\(response.statusCode) ct=\(response.contentType) prompted=\(didPromptWAF) backoff=\(backoffRound) preview=\(response.bodyText.prefix(100))")
+
+        // If we already prompted the user (or recently passed), silently retry with exponential backoff
+        // instead of popping another modal immediately while ESA edge nodes propagate acw_sc__v3.
+        if didPromptWAF || WAFChallengeCoordinator.shared.isWithinPostPassGracePeriod {
+            if backoffRound < postVerifyBackoffDelays.count {
+                let delay = postVerifyBackoffDelays[backoffRound]
+                S1LogInfo("[WebKitBridge] Post-WAF backoff retry #\(backoffRound + 1) after \(delay)s")
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                    self?.executeFetch(
+                        task: task,
+                        urlString: urlString,
+                        method: method,
+                        formParameters: formParameters,
+                        multipartPayload: multipartPayload,
+                        didPromptWAF: true,
+                        backoffRound: backoffRound + 1,
+                        completion: completion
+                    )
+                }
+            } else {
+                completion(.failure(DiscuzError.wafChallengeRequired))
+            }
+            return
+        }
+
+        WAFChallengeCoordinator.shared.handleWAFChallenge(targetURL: NetworkSessionPolicy.wafVerifyURL(), alreadyLoadedInSharedWebView: false) { [weak self] passed in
+            guard let self = self else { return }
+            if passed {
+                self.executeFetch(
+                    task: task,
+                    urlString: urlString,
+                    method: method,
+                    formParameters: formParameters,
+                    multipartPayload: multipartPayload,
+                    didPromptWAF: true,
+                    backoffRound: 0,
+                    completion: completion
+                )
+            } else {
+                completion(.failure(DiscuzError.wafChallengeCancelled))
+            }
+        }
+    }
+
+    private func buildFetchScript(jsonLiteral: String) -> String {
+        return """
         (function(req) {
             var post = function(msg) {
                 try { window.webkit.messageHandlers.\(bridgeHandlerName).postMessage(msg); } catch (e) {}
@@ -406,14 +464,6 @@ final class WebKitBridgeTransport: NSObject {
             }
         })(\(jsonLiteral));
         """
-
-        sharedWebView.evaluateJavaScript(script) { [weak self] _, error in
-            if let error = error {
-                if let cb = self?.pendingFetchCallbacks.removeValue(forKey: requestID) {
-                    cb(.failure(error))
-                }
-            }
-        }
     }
 
     private static func activeKeyWindow() -> UIWindow? {
@@ -450,13 +500,12 @@ extension WebKitBridgeTransport: WKScriptMessageHandler {
         let responseURLString = dict["url"] as? String
         let body = dict["body"] as? String ?? ""
 
-        let response = WebKitHTTPResponse(
+        callback(.success(WebKitHTTPResponse(
             url: responseURLString.flatMap { URL(string: $0) },
             statusCode: status,
             contentType: contentType,
             bodyText: body
-        )
-        callback(.success(response))
+        )))
     }
 }
 
@@ -471,7 +520,7 @@ extension WebKitBridgeTransport: WKNavigationDelegate {
             self?.evaluateBootstrapPage()
         }
         bootstrapCheckWorkItem = workItem
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: workItem)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: workItem)
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
@@ -504,9 +553,10 @@ extension WebKitBridgeTransport: WKNavigationDelegate {
 
         let js = """
         (function() {
-            var title = document.title || '';
-            var html = (document.documentElement && document.documentElement.innerHTML) ? document.documentElement.innerHTML.slice(0, 4000) : '';
-            return JSON.stringify({ title: title, html: html });
+            var imgs = document.images;
+            var imgLoaded = (imgs && imgs.length === 1 && imgs[0].complete && imgs[0].naturalWidth > 0);
+            var html = (document.documentElement && document.documentElement.innerHTML) ? document.documentElement.innerHTML.slice(0, 3000) : '';
+            return JSON.stringify({ imgLoaded: imgLoaded, html: html });
         })()
         """
 
@@ -515,29 +565,34 @@ extension WebKitBridgeTransport: WKNavigationDelegate {
             self.isBootstrappingOrigin = false
 
             let expectedBase = AppEnvironment.current.serverAddress.main
+            var imgLoaded = false
+            var html = ""
 
-            var isBlocked = false
             if let jsonString = result as? String,
                let data = jsonString.data(using: .utf8),
-               let dict = try? JSONSerialization.jsonObject(with: data) as? [String: String] {
-                let title = (dict["title"] ?? "").lowercased()
-                let html = (dict["html"] ?? "").lowercased()
-                isBlocked = html.contains("_waf_is_mobile")
-                    || html.contains("window._waf_")
-                    || html.contains("acw_sc")
-                    || html.contains("cf-browser-verification")
-                    || html.contains("turnstile")
-                    || html.contains("en_tip")
-                    || html.contains("cn_tip")
-                    || html.contains("人机验证")
-                    || html.contains("安全验证")
-                    || html.contains("滑动验证")
-                    || title.isEmpty
+               let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                imgLoaded = (dict["imgLoaded"] as? Bool) ?? false
+                html = ((dict["html"] as? String) ?? "").lowercased()
             }
 
-            if isBlocked {
-                S1LogInfo("[WebKitBridge] Bootstrap page requires manual WAF verification")
-                let targetURL = self.sharedWebView.url ?? URL(string: expectedBase + "/forum.php")
+            let isWAFPage = html.contains("_waf_is_mobile")
+                || html.contains("window._waf_")
+                || html.contains("acw_sc")
+                || html.contains("en_tip")
+                || html.contains("cn_tip")
+                || html.contains("滑动验证")
+                || html.contains("人机验证")
+                || html.contains("安全验证")
+
+            if imgLoaded && !isWAFPage {
+                S1LogInfo("[WebKitBridge] Lightweight origin bootstrap passed immediately")
+                self.isOriginReady = true
+                self.currentOriginBase = expectedBase
+                CookieSyncManager.shared.syncWebKitToSharedStorage()
+                self.drainOriginWaiters(with: .success(()))
+            } else {
+                S1LogInfo("[WebKitBridge] Bootstrap hit WAF challenge; presenting verification sheet")
+                let targetURL = self.sharedWebView.url ?? NetworkSessionPolicy.wafVerifyURL()
                 WAFChallengeCoordinator.shared.handleWAFChallenge(targetURL: targetURL, alreadyLoadedInSharedWebView: true) { [weak self] passed in
                     guard let self = self else { return }
                     if passed {
@@ -546,13 +601,6 @@ extension WebKitBridgeTransport: WKNavigationDelegate {
                         self.drainOriginWaiters(with: .failure(DiscuzError.wafChallengeCancelled))
                     }
                 }
-            } else {
-                S1LogInfo("[WebKitBridge] Same-origin bootstrap passed without interactive challenge")
-                self.isOriginReady = true
-                self.currentOriginBase = expectedBase
-                CookieSyncManager.shared.syncWebKitToSharedStorage()
-                self.sharedWebView.evaluateJavaScript("if (document.body) { document.body.innerHTML = ''; }", completionHandler: nil)
-                self.drainOriginWaiters(with: .success(()))
             }
         }
     }

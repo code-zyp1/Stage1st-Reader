@@ -352,6 +352,9 @@ private extension AppDelegate {
             DDLog.add(osLogger)
         }
 
+        setupOSLogger()
+        #endif
+
         func setupInMemoryLogger() {
             let inMemoryLogFormatter = DDMultiFormatter()
             inMemoryLogFormatter.add(fileLogFormatter)
@@ -364,10 +367,7 @@ private extension AppDelegate {
             DDLog.add(inMemoryLogger)
         }
 
-        setupOSLogger()
         setupInMemoryLogger()
-        #endif
-
         setupSentryLogger()
     }
 

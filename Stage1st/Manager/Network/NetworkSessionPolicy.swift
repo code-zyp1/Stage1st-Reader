@@ -63,6 +63,14 @@ enum NetworkSessionPolicy {
         return URL(string: AppEnvironment.current.serverAddress.main)?.host
     }
 
+    /// Lightweight same-origin static asset URL with cache-busting timestamp for fast, clean ESA WAF checks.
+    static func wafVerifyURL() -> URL {
+        let baseMain = AppEnvironment.current.serverAddress.main
+        let ts = Int(Date().timeIntervalSince1970 * 1000)
+        return URL(string: "\(baseMain)/static/image/smiley/face2017/184.png?_=\(ts)")
+            ?? URL(string: "https://stage1st.com/2b/static/image/smiley/face2017/184.png?_=\(ts)")!
+    }
+
     static func rootDomain(from host: String) -> String {
         let parts = host.lowercased().split(separator: ".")
         guard parts.count >= 2 else { return host.lowercased() }

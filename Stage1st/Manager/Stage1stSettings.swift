@@ -140,7 +140,7 @@ class Stage1stSettings: DefaultsBasedSettings {
             },
             {
               "id": 75,
-              "name": "卓明谷"
+              "name": "归墟"
             },
             {
               "id": 76,
@@ -234,6 +234,9 @@ class Stage1stSettings: DefaultsBasedSettings {
         }
         """.data(using: .utf8) ?? Data())
 
+        // Migrate persisted forum bundle name for fid 75 ("卓明谷" -> "归墟") so existing installs update immediately.
+        migrateLegacyForumNamesIfNeeded()
+
         // Login
         bind(property: currentUsername, to: .currentUsername)
 
@@ -320,5 +323,18 @@ class Stage1stSettings: DefaultsBasedSettings {
         postPerPage.sink { (value) in
             S1LogDebug("Settings: postPerPage -> \(String(describing: value))")
         }.store(in: &bag)
+    }
+
+    private func migrateLegacyForumNamesIfNeeded() {
+        let data = forumBundle.value
+        guard var jsonString = String(data: data, encoding: .utf8),
+              jsonString.contains("卓明谷") else {
+            return
+        }
+        jsonString = jsonString.replacingOccurrences(of: "\"卓明谷\"", with: "\"归墟\"")
+        if let updated = jsonString.data(using: .utf8) {
+            forumBundle.value = updated
+            S1LogInfo("[Settings] Migrated forum fid 75 name from 卓明谷 to 归墟")
+        }
     }
 }

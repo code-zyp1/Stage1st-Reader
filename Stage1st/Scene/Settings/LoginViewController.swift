@@ -22,30 +22,38 @@ private class UserInfoInputView: UIView {
     override init(frame: CGRect) {
         super.init(frame: frame)
 
-        usernameField.borderStyle = .line
+        let styleField: (UITextField) -> Void = { field in
+            field.borderStyle = .none
+            field.layer.cornerRadius = 8.0
+            field.layer.borderWidth = 0.5
+            field.layer.borderColor = UIColor.separator.cgColor
+            field.leftView = UIView(frame: CGRect(x: 0, y: 0, width: 10, height: 1))
+            field.leftViewMode = .always
+            field.backgroundColor = UIColor.secondarySystemBackground
+        }
+
+        styleField(usernameField)
         usernameField.autocorrectionType = .no
         usernameField.autocapitalizationType = .none
         usernameField.returnKeyType = .next
-        usernameField.backgroundColor = UIColor.systemBackground
         addSubview(usernameField)
 
         usernameField.snp.makeConstraints { make in
             make.width.equalTo(300.0)
-            make.height.equalTo(30.0)
+            make.height.equalTo(38.0)
             make.top.equalTo(self.snp.top).offset(20.0)
             make.centerX.equalTo(self.snp.centerX)
-            make.leading.equalTo(self.snp.leading).offset(5.0)
+            make.leading.equalTo(self.snp.leading).offset(14.0)
         }
 
-        passwordField.borderStyle = .line
+        styleField(passwordField)
         passwordField.isSecureTextEntry = true
         passwordField.returnKeyType = .go
-        passwordField.backgroundColor = UIColor.systemBackground
         addSubview(passwordField)
 
         passwordField.snp.makeConstraints { make in
             make.width.equalTo(self.usernameField.snp.width)
-            make.height.equalTo(30.0)
+            make.height.equalTo(38.0)
             make.centerX.equalTo(self.usernameField.snp.centerX)
             make.top.equalTo(self.usernameField.snp.bottom).offset(12.0)
         }
@@ -93,9 +101,12 @@ private class UserInfoInputView: UIView {
         addSubview(loginButton)
         addSubview(webLoginButton)
 
+        loginButton.layer.cornerRadius = 10.0
+        loginButton.layer.masksToBounds = true
+        loginButton.titleLabel?.font = UIFont.systemFont(ofSize: 16.0, weight: .semibold)
         loginButton.snp.makeConstraints { make in
             make.width.centerX.equalTo(self.usernameField)
-            make.height.equalTo(34.0)
+            make.height.equalTo(40.0)
         }
 
         webLoginButton.titleLabel?.font = UIFont.systemFont(ofSize: 13.0)
@@ -274,8 +285,12 @@ final class LoginViewController: UIViewController, CardWithBlurredBackground {
         }
 
         containerView.backgroundColor = AppEnvironment.current.colorManager.colorForKey("login.background")
-        containerView.layer.cornerRadius = 4.0
-        containerView.clipsToBounds = true
+        containerView.layer.cornerRadius = 16.0
+        containerView.layer.masksToBounds = false
+        containerView.layer.shadowColor = UIColor.black.cgColor
+        containerView.layer.shadowOpacity = 0.16
+        containerView.layer.shadowRadius = 20.0
+        containerView.layer.shadowOffset = CGSize(width: 0, height: 8)
         containerView.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(containerView)
 
@@ -374,9 +389,7 @@ extension LoginViewController {
     @objc func openWebLogin(_: UIButton) {
         let mode: InAppWebAuthMode
         if inLoginState() {
-            let base = AppEnvironment.current.serverAddress.main
-            let url = URL(string: base + "/forum.php") ?? URL(string: "https://stage1st.com/2b/forum.php")!
-            mode = .wafVerification(targetURL: url, alreadyLoaded: false)
+            mode = .wafVerification(targetURL: NetworkSessionPolicy.wafVerifyURL(), alreadyLoaded: false)
         } else {
             mode = .webLogin
         }

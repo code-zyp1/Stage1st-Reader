@@ -2,8 +2,8 @@
 //  WAFChallengeCoordinator.swift
 //  Stage1st
 //
-//  Coordinates manual user WAF / CAPTCHA verification and web login using the exact same
-//  WKWebView instance as WebKitBridgeTransport, with zero auto-dismiss loops.
+//  Coordinates manual user WAF / CAPTCHA verification and web login using the shared
+//  WKWebView instance, with immediate dismissal and backoff-aware post-pass grace period.
 //
 
 import UIKit
@@ -24,12 +24,15 @@ final class WAFChallengeCoordinator {
     private var lastCancelledDate: Date?
     private var lastPassedDate: Date?
     private let cancelCooldown: TimeInterval = 10.0
-    private let postPassCooldown: TimeInterval = 4.0
+    private let postPassGraceInterval: TimeInterval = 8.0
+
+    var isWithinPostPassGracePeriod: Bool {
+        guard let lastPassed = lastPassedDate else { return false }
+        return Date().timeIntervalSince(lastPassed) < postPassGraceInterval
+    }
 
     private init() {}
 
-    /// Triggered automatically when any API call or origin bootstrap hits a WAF / CAPTCHA page.
-    /// Concurrent callers share a single modal sheet and all resume once the user finishes verification.
     func handleWAFChallenge(
         targetURL: URL?,
         alreadyLoadedInSharedWebView: Bool = false,
@@ -44,16 +47,7 @@ final class WAFChallengeCoordinator {
             if !self.isPresenting,
                let lastCancelled = self.lastCancelledDate,
                Date().timeIntervalSince(lastCancelled) < self.cancelCooldown {
-                S1LogDebug("[WAF] Skipping prompt due to recent user cancellation cooldown")
-                completion(false)
-                return
-            }
-
-            if !self.isPresenting,
-               let lastPassed = self.lastPassedDate,
-               Date().timeIntervalSince(lastPassed) < self.postPassCooldown {
-                S1LogWarn("[WAF] Hit WAF immediately after user dismissed sheet; avoiding instant re-pop")
-                Toast.shared.post(message: "验证未生效，请下拉刷新或稍后重试", duration: .second(2.5))
+                S1LogDebug("[WAF] Skipping prompt due to recent cancellation cooldown")
                 completion(false)
                 return
             }
@@ -65,7 +59,7 @@ final class WAFChallengeCoordinator {
                 return
             }
 
-            let resolvedURL = self.resolveDisplayURL(from: targetURL)
+            let resolvedURL = targetURL ?? NetworkSessionPolicy.wafVerifyURL()
             self.presentSheet(
                 mode: .wafVerification(targetURL: resolvedURL, alreadyLoaded: alreadyLoadedInSharedWebView),
                 presenter: nil
@@ -73,7 +67,6 @@ final class WAFChallengeCoordinator {
         }
     }
 
-    /// Triggered manually from Settings or Login for verification or web-based login.
     func presentManual(
         mode: InAppWebAuthMode,
         from presenter: UIViewController? = nil,
@@ -95,14 +88,6 @@ final class WAFChallengeCoordinator {
         }
     }
 
-    private func resolveDisplayURL(from failedURL: URL?) -> URL {
-        let baseMain = AppEnvironment.current.serverAddress.main
-        if let failedURL = failedURL, !failedURL.path.contains("/api/mobile/") {
-            return failedURL
-        }
-        return URL(string: baseMain + "/forum.php") ?? URL(string: "https://stage1st.com/2b/forum.php")!
-    }
-
     private func presentSheet(mode: InAppWebAuthMode, presenter: UIViewController?) {
         guard let hostVC = presenter ?? Self.topMostViewController() else {
             S1LogWarn("[WAF] Unable to find topMostViewController to present verification sheet")
@@ -112,7 +97,6 @@ final class WAFChallengeCoordinator {
 
         isPresenting = true
 
-        // Borrow the exact same native WKWebView instance without overwriting its WAF cookies or UA.
         let sharedWebView = WebKitBridgeTransport.shared.borrowWebViewForUI()
         let challengeVC = WAFChallengeViewController(mode: mode, webView: sharedWebView) { [weak self] passed in
             guard let self = self else { return }
@@ -162,7 +146,7 @@ final class WAFChallengeCoordinator {
 
 // MARK: - In-App Verification & Web Login ViewController
 
-final class WAFChallengeViewController: UIViewController, WKNavigationDelegate, WKUIDelegate, UIAdaptivePresentationControllerDelegate {
+final class WAFChallengeViewController: UIViewController {
     private let mode: InAppWebAuthMode
     private let webView: WKWebView
     private let onComplete: (Bool) -> Void
@@ -232,7 +216,7 @@ final class WAFChallengeViewController: UIViewController, WKNavigationDelegate, 
         bannerLabel.textAlignment = .center
         switch mode {
         case .wafVerification:
-            bannerLabel.text = "请完成下方验证；看到正常论坛页面后，点右上角「完成并刷新」"
+            bannerLabel.text = "请完成下方人机验证，通过后会自动返回（也可随时点右上角「完成并刷新」）"
         case .webLogin:
             bannerLabel.text = "请在网页完成验证与登录，登录成功后点右上角「完成并刷新」"
         }
@@ -338,8 +322,6 @@ final class WAFChallengeViewController: UIViewController, WKNavigationDelegate, 
         }
     }
 
-    // MARK: - Actions
-
     @objc private func cancelTapped() {
         finish(passed: false, syncCookies: false, dismissSelf: true)
     }
@@ -369,17 +351,13 @@ final class WAFChallengeViewController: UIViewController, WKNavigationDelegate, 
             let base = AppEnvironment.current.serverAddress.main
             let url: URL
             switch self.mode {
-            case let .wafVerification(targetURL, _):
-                url = targetURL
+            case .wafVerification:
+                url = NetworkSessionPolicy.wafVerifyURL()
             case .webLogin:
                 url = URL(string: base + "/member.php?mod=logging&action=login&mobile=2") ?? URL(string: base + "/forum.php")!
             }
             self.webView.load(URLRequest(url: url))
         }
-    }
-
-    func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
-        finish(passed: hasNotifiedPass, syncCookies: hasNotifiedPass, dismissSelf: false)
     }
 
     private func finish(passed: Bool, syncCookies: Bool, dismissSelf: Bool) {
@@ -394,7 +372,6 @@ final class WAFChallengeViewController: UIViewController, WKNavigationDelegate, 
             shouldRefreshUser = false
         }
 
-        // Sync cookies asynchronously in the background — never block dismissing the modal on WKHTTPCookieStore.
         if syncCookies {
             CookieSyncManager.shared.syncWebKitToSharedStorage()
         }
@@ -421,18 +398,45 @@ final class WAFChallengeViewController: UIViewController, WKNavigationDelegate, 
 
     private static func refreshUsernameAfterWebLogin() {
         let fid = AppEnvironment.current.settings.forumOrderV2.value.first ?? 75
+        S1LogInfo("[WebLogin] Refreshing logged-in username via fid=\(fid)")
         AppEnvironment.current.apiService.topics(in: fid, page: 1) { result in
-            if case let .success(parsed) = result, let username = parsed.username, !username.isEmpty {
-                AppEnvironment.current.settings.currentUsername.value = username
-                NotificationCenter.default.post(name: DiscuzClient.loginStatusDidChangeNotification, object: nil)
+            switch result {
+            case let .success(parsed):
+                if let username = parsed.username, !username.isEmpty {
+                    AppEnvironment.current.settings.currentUsername.value = username
+                    NotificationCenter.default.post(name: DiscuzClient.loginStatusDidChangeNotification, object: nil)
+                    DispatchQueue.main.async {
+                        Toast.shared.post(message: "已登录：\(username)", duration: .second(2.2))
+                    }
+                } else {
+                    DispatchQueue.main.async {
+                        Toast.shared.post(message: "Cookie 已同步（暂未检测到登录账号）", duration: .second(2.2))
+                    }
+                }
+            case let .failure(error):
+                S1LogWarn("[WebLogin] Username sync failed: \(error)")
                 DispatchQueue.main.async {
-                    Toast.shared.post(message: "已登录：\(username)", duration: .second(2.0))
+                    Toast.shared.post(message: "同步状态失败：\(error.localizedDescription)", duration: .second(2.5))
                 }
             }
         }
     }
+}
 
-    // MARK: - WKNavigationDelegate
+// MARK: - Delegates & Pass Detection
+
+extension WAFChallengeViewController: WKNavigationDelegate, WKUIDelegate, UIAdaptivePresentationControllerDelegate {
+    func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+        // Swiping down after solving verification or logging in still syncs cookies and completes cleanly.
+        let treatAsPassed: Bool
+        switch mode {
+        case .webLogin:
+            treatAsPassed = true
+        case .wafVerification:
+            treatAsPassed = hasNotifiedPass
+        }
+        finish(passed: treatAsPassed, syncCookies: true, dismissSelf: false)
+    }
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         backItem.isEnabled = webView.canGoBack
@@ -445,10 +449,10 @@ final class WAFChallengeViewController: UIViewController, WKNavigationDelegate, 
 
         statusCheckWorkItem?.cancel()
         let workItem = DispatchWorkItem { [weak self] in
-            self?.updateBannerIfPassed()
+            self?.inspectPageProgress()
         }
         statusCheckWorkItem = workItem
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.7, execute: workItem)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45, execute: workItem)
     }
 
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
@@ -458,61 +462,80 @@ final class WAFChallengeViewController: UIViewController, WKNavigationDelegate, 
         return nil
     }
 
-    /// Gently updates the top banner once normal forum content appears, without auto-dismissing the sheet.
-    private func updateBannerIfPassed() {
+    private func inspectPageProgress() {
         guard !didFinishCallback else { return }
 
+        switch mode {
+        case .wafVerification:
+            inspectWAFImagePassed()
+        case .webLogin:
+            inspectWebLoginCookies()
+        }
+    }
+
+    /// For lightweight static image verification (184.png), the image ONLY renders once ESA actually lets it through.
+    private func inspectWAFImagePassed() {
         let js = """
         (function() {
-            var title = document.title || '';
-            var html = (document.documentElement && document.documentElement.innerHTML) ? document.documentElement.innerHTML.slice(0, 4000) : '';
-            return JSON.stringify({ title: title, html: html });
+            var imgs = document.images;
+            var imgLoaded = (imgs && imgs.length === 1 && imgs[0].complete && imgs[0].naturalWidth > 0);
+            var html = (document.documentElement && document.documentElement.innerHTML) ? document.documentElement.innerHTML.slice(0, 3000) : '';
+            return JSON.stringify({ imgLoaded: imgLoaded, html: html });
         })()
         """
-
         webView.evaluateJavaScript(js) { [weak self] result, _ in
             guard let self = self,
                   !self.didFinishCallback,
                   let jsonString = result as? String,
                   let data = jsonString.data(using: .utf8),
-                  let dict = try? JSONSerialization.jsonObject(with: data) as? [String: String]
-            else {
+                  let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
                 return
             }
-
-            let title = (dict["title"] ?? "").lowercased()
-            let html = (dict["html"] ?? "").lowercased()
-
+            let imgLoaded = (dict["imgLoaded"] as? Bool) ?? false
+            let html = ((dict["html"] as? String) ?? "").lowercased()
             let stillBlocked = html.contains("_waf_is_mobile")
                 || html.contains("window._waf_")
                 || html.contains("acw_sc")
                 || html.contains("en_tip")
                 || html.contains("cn_tip")
-                || html.contains("cf-browser-verification")
-                || html.contains("turnstile")
                 || html.contains("滑动验证")
                 || html.contains("人机验证")
                 || html.contains("安全验证")
-                || title.isEmpty
 
-            let looksLikeForum = title.contains("stage1st")
-                || title.contains("saraba1st")
-                || html.contains("discuz")
-                || html.contains("formhash")
-
-            if !stillBlocked && looksLikeForum {
-                if !self.hasNotifiedPass {
-                    self.hasNotifiedPass = true
-                    let generator = UINotificationFeedbackGenerator()
-                    generator.notificationOccurred(.success)
-                }
+            if imgLoaded && !stillBlocked {
+                self.hasNotifiedPass = true
+                let generator = UINotificationFeedbackGenerator()
+                generator.notificationOccurred(.success)
                 UIView.animate(withDuration: 0.2) {
-                    if case .webLogin = self.mode {
-                        self.bannerLabel.text = "页面已就绪，完成登录后请点击右上角「完成并刷新」"
-                    } else {
-                        self.bannerLabel.text = "✓ 验证已通过！请点击右上角「完成并刷新」返回看帖"
+                    self.bannerLabel.text = "✓ 验证已通过！正在返回刷新…"
+                    self.bannerView.backgroundColor = UIColor.systemGreen.withAlphaComponent(0.22)
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in
+                    self?.finish(passed: true, syncCookies: true, dismissSelf: true)
+                }
+            }
+        }
+    }
+
+    private func inspectWebLoginCookies() {
+        WKWebsiteDataStore.default().httpCookieStore.getAllCookies { [weak self] cookies in
+            guard let self = self, !self.didFinishCallback else { return }
+            let hasAuth = cookies.contains { cookie in
+                NetworkSessionPolicy.cookieMatchesCurrentForum(cookie)
+                    && cookie.name.lowercased().hasSuffix("_auth")
+                    && !cookie.value.isEmpty
+            }
+            if hasAuth {
+                DispatchQueue.main.async {
+                    if !self.hasNotifiedPass {
+                        self.hasNotifiedPass = true
+                        let generator = UINotificationFeedbackGenerator()
+                        generator.notificationOccurred(.success)
                     }
-                    self.bannerView.backgroundColor = UIColor.systemGreen.withAlphaComponent(0.18)
+                    UIView.animate(withDuration: 0.2) {
+                        self.bannerLabel.text = "✓ 检测到已登录！请点击右上角「完成并刷新」同步账号"
+                        self.bannerView.backgroundColor = UIColor.systemGreen.withAlphaComponent(0.22)
+                    }
                 }
             }
         }
@@ -558,9 +581,9 @@ final class WAFRequestInterceptor: RequestInterceptor {
 
         if WAFDetector.isWAFChallenge(requestURL: requestURL, response: httpResponse, data: data) {
             S1LogWarn("[WAF] Intercepted WAF challenge for \(requestURL?.absoluteString ?? "unknown") (status: \(httpResponse?.statusCode ?? 0))")
-            WAFChallengeCoordinator.shared.handleWAFChallenge(targetURL: requestURL, alreadyLoadedInSharedWebView: false) { passed in
+            WAFChallengeCoordinator.shared.handleWAFChallenge(targetURL: NetworkSessionPolicy.wafVerifyURL(), alreadyLoadedInSharedWebView: false) { passed in
                 if passed {
-                    completion(.retryWithDelay(0.2))
+                    completion(.retryWithDelay(0.8))
                 } else {
                     completion(.doNotRetryWithError(DiscuzError.wafChallengeCancelled))
                 }

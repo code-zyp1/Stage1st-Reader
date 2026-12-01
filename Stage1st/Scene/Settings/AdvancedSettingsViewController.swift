@@ -227,11 +227,10 @@ final class AdvancedSettingsViewController: QuickTableViewController {
     }
 
     private func openManualWAFVerification() {
-        let base = AppEnvironment.current.serverAddress.main
-        let targetURL = URL(string: base + "/forum.php") ?? URL(string: "https://stage1st.com/2b/forum.php")!
+        let targetURL = NetworkSessionPolicy.wafVerifyURL()
         WAFChallengeCoordinator.shared.presentManual(mode: .wafVerification(targetURL: targetURL, alreadyLoaded: false), from: self) { passed in
             if passed {
-                Toast.shared.post(message: "Cookie 已同步", duration: .second(1.8))
+                Toast.shared.post(message: "安全验证完成，Cookie 已同步", duration: .second(1.8))
             }
         }
     }

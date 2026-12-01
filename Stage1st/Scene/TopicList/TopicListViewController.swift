@@ -464,9 +464,12 @@ extension TopicListViewController: UINavigationBarDelegate {
 extension TopicListViewController {
 
     @objc func settings(_ sender: Any) {
-        let storyboard = UIStoryboard(name: "Settings", bundle: nil)
-        let settingsViewController = storyboard.instantiateViewController(withIdentifier: "SettingsNavigation")
-        self.present(settingsViewController, animated: true, completion: nil)
+        let feedback = UIImpactFeedbackGenerator(style: .light)
+        feedback.impactOccurred()
+        let settingsVC = ModernSettingsViewController()
+        let nav = UINavigationController(rootViewController: settingsVC)
+        nav.modalPresentationStyle = .pageSheet
+        self.present(nav, animated: true, completion: nil)
     }
 
     @objc func archive(_ sender: Any) {
