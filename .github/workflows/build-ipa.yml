@@ -1,0 +1,96 @@
+name: Build Unsigned IPA
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_tests:
+        description: "Run unit tests on iOS Simulator before building IPA"
+        required: false
+        default: false
+        type: boolean
+
+jobs:
+  build-ipa:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository with submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Print Xcode and environment info
+        run: |
+          xcodebuild -version
+          which pod || true
+          pod --version || true
+
+      - name: Generate placeholder Keys.swift
+        run: |
+          cat << 'EOF' > Stage1st/Keys.swift
+          enum Keys {
+              static let sentryDSN = ""
+          }
+          EOF
+
+      - name: Cache CocoaPods
+        uses: actions/cache@v4
+        with:
+          path: |
+            Pods
+            ~/Library/Caches/CocoaPods
+          key: ${{ runner.os }}-pods-${{ hashFiles('Podfile.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-pods-
+
+      - name: Install CocoaPods dependencies
+        run: |
+          pod install --repo-update
+
+      - name: Run unit tests (optional)
+        if: ${{ inputs.run_tests }}
+        run: |
+          SIM_DEST=$(xcodebuild -workspace Stage1st.xcworkspace -scheme Stage1st -showdestinations 2>/dev/null \
+            | grep "platform:iOS Simulator" | grep -v "placeholder" | grep "iPhone" | head -n 1 \
+            | sed -E 's/.*id:([^,}]+).*/platform=iOS Simulator,id=\1/')
+          echo "Using simulator destination: $SIM_DEST"
+          xcodebuild test \
+            -workspace Stage1st.xcworkspace \
+            -scheme Stage1st \
+            -destination "$SIM_DEST" \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Build unsigned Release .app
+        run: |
+          xcodebuild \
+            -workspace Stage1st.xcworkspace \
+            -scheme Stage1st \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            DEVELOPMENT_TEAM="" \
+            CODE_SIGN_ENTITLEMENTS="" \
+            build
+
+      - name: Package unsigned .ipa
+        run: |
+          APP_PATH=$(find build/Build/Products/Release-iphoneos -maxdepth 1 -name "*.app" | head -n 1)
+          if [ -z "$APP_PATH" ]; then
+            echo "Error: .app bundle not found"
+            exit 1
+          fi
+          echo "Found app bundle: $APP_PATH"
+          rm -rf Payload Stage1st-unsigned.ipa
+          mkdir -p Payload
+          cp -R "$APP_PATH" Payload/
+          zip -qry Stage1st-unsigned.ipa Payload
+          ls -lh Stage1st-unsigned.ipa
+
+      - name: Upload unsigned IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Stage1st-unsigned-ipa
+          path: Stage1st-unsigned.ipa
+          retention-days: 30
