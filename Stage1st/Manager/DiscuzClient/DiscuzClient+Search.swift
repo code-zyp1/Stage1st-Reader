@@ -16,9 +16,9 @@ public extension DiscuzClient {
         for keyword: String,
         formhash: String,
         completion: @escaping (Result<([S1Topic], String?), Error>) -> Void
-    ) -> Request {
+    ) -> CancellableRequest {
 
-        let params: Parameters = [
+        let params: [String: String] = [
             "mod": "forum",
             "formhash": formhash,
             "srchtype": "title",
@@ -28,35 +28,38 @@ public extension DiscuzClient {
             "searchsubmit": "true"
         ]
 
-        return validatedRequest(baseURL() + "/search.php?searchsubmit=yes", method: .post, parameters: params)
-            .responseData { (response) in
-                switch response.result {
-                case .success(let data):
-                    guard let document = try? DDXMLDocument(data: data, options: 0) else {
-                        completion(.failure(DiscuzError.searchResultParseFailed))
-                        return
-                    }
-
-                    let elements = (try? document.elements(for: "//div[@id='threadlist']/ul/li[@class='pbw']")) ?? []
-                    S1LogDebug("Search result topic count: \(elements.count)")
-                    let topics = elements.compactMap { S1Topic(element: $0) }
-
-                    var searchID: String?
-                    let theNextPageLinks = (try? document.nodes(forXPath: "//div[@class='pg']/a[@class='nxt']/@href")) ?? []
-                    if
-                        let nextPageURL = theNextPageLinks.first?.stringValue?.aibo_stringByUnescapingFromHTML(),
-                        let queryItems = URLComponents(string: nextPageURL)?.queryItems,
-                        let theSearchID = queryItems.first(where: { $0.name == "searchid" })?.value
-                    {
-                        searchID = theSearchID
-                    }
-
-                    completion(.success((topics, searchID)))
-
-                case .failure(let error):
-                    completion(.failure(DiscuzError.serverError(message: error.localizedDescription)))
+        return WebKitBridgeTransport.shared.fetchText(
+            urlString: baseURL() + "/search.php?searchsubmit=yes",
+            method: "POST",
+            formParameters: params
+        ) { result in
+            switch result {
+            case .success(let response):
+                guard let document = try? DDXMLDocument(data: response.data, options: 0) else {
+                    completion(.failure(DiscuzError.searchResultParseFailed))
+                    return
                 }
+
+                let elements = (try? document.elements(for: "//div[@id='threadlist']/ul/li[@class='pbw']")) ?? []
+                S1LogDebug("Search result topic count: \(elements.count)")
+                let topics = elements.compactMap { S1Topic(element: $0) }
+
+                var searchID: String?
+                let theNextPageLinks = (try? document.nodes(forXPath: "//div[@class='pg']/a[@class='nxt']/@href")) ?? []
+                if
+                    let nextPageURL = theNextPageLinks.first?.stringValue?.aibo_stringByUnescapingFromHTML(),
+                    let queryItems = URLComponents(string: nextPageURL)?.queryItems,
+                    let theSearchID = queryItems.first(where: { $0.name == "searchid" })?.value
+                {
+                    searchID = theSearchID
+                }
+
+                completion(.success((topics, searchID)))
+
+            case .failure(let error):
+                completion(.failure(DiscuzError.serverError(message: error.localizedDescription)))
             }
+        }
     }
 
     @discardableResult
@@ -64,45 +67,47 @@ public extension DiscuzClient {
         with searchID: String,
         page: Int,
         completion: @escaping (Result<([S1Topic], String?), Error>) -> Void
-    ) -> Request {
+    ) -> CancellableRequest {
 
-        let params: Parameters = [
-            "mod": "forum",
-            "searchid": searchID,
-            "orderby": "lastpost",
-            "ascdesc": "desc",
-            "page": page,
-            "searchsubmit": "yes"
-        ]
+        let urlString = generateURLString(
+            baseURL() + "/search.php",
+            parameters: [
+                "mod": "forum",
+                "searchid": searchID,
+                "orderby": "lastpost",
+                "ascdesc": "desc",
+                "page": page,
+                "searchsubmit": "yes"
+            ]
+        )
 
-        return validatedRequest(baseURL() + "/search.php", parameters: params)
-            .responseData { (response) in
-                switch response.result {
-                case .success(let data):
-                    guard let document = try? DDXMLDocument(data: data, options: 0) else {
-                        completion(.failure(DiscuzError.searchResultParseFailed))
-                        return
-                    }
-
-                    let elements = (try? document.elements(for: "//div[@id='threadlist']/ul/li[@class='pbw']")) ?? []
-                    S1LogDebug("Search result page \(page) topic count: \(elements.count)")
-                    let topics = elements.compactMap { S1Topic(element: $0) }
-
-                    var searchID: String?
-                    let theNextPageLinks = (try? document.nodes(forXPath: "//div[@class='pg']/a[@class='nxt']/@href")) ?? []
-                    if
-                        let nextPageURL = theNextPageLinks.first?.firstText?.aibo_stringByUnescapingFromHTML(),
-                        let queryItems = URLComponents(string: nextPageURL)?.queryItems,
-                        let theSearchID = queryItems.first(where: { $0.name == "searchid" })?.value
-                    {
-                        searchID = theSearchID
-                    }
-
-                    completion(.success((topics, searchID)))
-
-                case .failure(let error):
-                    completion(.failure(DiscuzError.serverError(message: error.localizedDescription)))
+        return WebKitBridgeTransport.shared.fetchText(urlString: urlString) { result in
+            switch result {
+            case .success(let response):
+                guard let document = try? DDXMLDocument(data: response.data, options: 0) else {
+                    completion(.failure(DiscuzError.searchResultParseFailed))
+                    return
                 }
+
+                let elements = (try? document.elements(for: "//div[@id='threadlist']/ul/li[@class='pbw']")) ?? []
+                S1LogDebug("Search result page \(page) topic count: \(elements.count)")
+                let topics = elements.compactMap { S1Topic(element: $0) }
+
+                var searchID: String?
+                let theNextPageLinks = (try? document.nodes(forXPath: "//div[@class='pg']/a[@class='nxt']/@href")) ?? []
+                if
+                    let nextPageURL = theNextPageLinks.first?.firstText?.aibo_stringByUnescapingFromHTML(),
+                    let queryItems = URLComponents(string: nextPageURL)?.queryItems,
+                    let theSearchID = queryItems.first(where: { $0.name == "searchid" })?.value
+                {
+                    searchID = theSearchID
+                }
+
+                completion(.success((topics, searchID)))
+
+            case .failure(let error):
+                completion(.failure(DiscuzError.serverError(message: error.localizedDescription)))
             }
+        }
     }
 }

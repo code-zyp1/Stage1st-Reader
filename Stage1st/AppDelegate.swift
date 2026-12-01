@@ -47,6 +47,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
             userDefaults.s1_setObjectIfNotExist(object: "17px", key: "FontSize")
         }
 
+        NetworkSessionPolicy.warmUpRealUserAgent()
         CookieSyncManager.shared.restorePersistedCookiesIfNeeded()
 
         updateStage1stDomainIfNecessary()

@@ -1,0 +1,546 @@
+//
+//  WebKitBridgeTransport.swift
+//  Stage1st
+//
+//  Same-origin WKWebView fetch transport sharing the exact WKProcessPool, WKWebsiteDataStore,
+//  native TLS fingerprint, and User-Agent with the in-app WAF verification browser.
+//
+
+import UIKit
+import WebKit
+import Alamofire
+
+public protocol CancellableRequest: AnyObject {
+    func cancelRequest()
+}
+
+extension Alamofire.Request: CancellableRequest {
+    public func cancelRequest() {
+        _ = self.cancel()
+    }
+}
+
+public final class WebKitBridgeTask: CancellableRequest {
+    fileprivate var isCancelled = false
+
+    public func cancelRequest() {
+        isCancelled = true
+    }
+}
+
+public struct WebKitHTTPResponse {
+    public let url: URL?
+    public let statusCode: Int
+    public let contentType: String
+    public let bodyText: String
+
+    public var data: Data {
+        return Data(bodyText.utf8)
+    }
+}
+
+private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
+    weak var target: WKScriptMessageHandler?
+    init(target: WKScriptMessageHandler) {
+        self.target = target
+    }
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        target?.userContentController(userContentController, didReceive: message)
+    }
+}
+
+final class WebKitBridgeTransport: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
+    static let shared = WebKitBridgeTransport()
+
+    private let bridgeHandlerName = "s1Bridge"
+    private let hiddenContainerView: UIView
+    private(set) var sharedWebView: WKWebView
+
+    private var isBorrowedForUI = false
+    private var isOriginReady = false
+    private var isBootstrappingOrigin = false
+    private var currentOriginBase: String?
+
+    private var waitingForOriginCompletions: [(Result<Void, Error>) -> Void] = []
+    private var pendingFetchCallbacks: [String: (Result<WebKitHTTPResponse, Error>) -> Void] = [:]
+    private var bootstrapCheckWorkItem: DispatchWorkItem?
+
+    private override init() {
+        let container = UIView(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
+        container.alpha = 0.01
+        container.isUserInteractionEnabled = false
+        container.clipsToBounds = true
+        self.hiddenContainerView = container
+
+        let userContentController = WKUserContentController()
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .default()
+        config.userContentController = userContentController
+        let webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 1, height: 1), configuration: config)
+        self.sharedWebView = webView
+
+        super.init()
+
+        userContentController.add(WeakScriptMessageHandler(target: self), name: bridgeHandlerName)
+        sharedWebView.navigationDelegate = self
+        attachWebViewToHiddenContainer()
+    }
+
+    // MARK: - Window Attachment & UI Borrow / Return
+
+    private func ensureHiddenContainerInWindow() {
+        guard hiddenContainerView.superview == nil else { return }
+        if let window = Self.activeKeyWindow() {
+            window.insertSubview(hiddenContainerView, at: 0)
+        }
+    }
+
+    private func attachWebViewToHiddenContainer() {
+        ensureHiddenContainerInWindow()
+        sharedWebView.removeFromSuperview()
+        sharedWebView.navigationDelegate = self
+        sharedWebView.uiDelegate = nil
+        sharedWebView.frame = CGRect(x: 0, y: 0, width: 1, height: 1)
+        hiddenContainerView.addSubview(sharedWebView)
+    }
+
+    /// Borrow the shared WKWebView for visible user verification or web login.
+    func borrowWebViewForUI() -> WKWebView {
+        isBorrowedForUI = true
+        isBootstrappingOrigin = false
+        bootstrapCheckWorkItem?.cancel()
+        sharedWebView.removeFromSuperview()
+        return sharedWebView
+    }
+
+    /// Return the shared WKWebView after the user closes the verification / web login sheet.
+    func returnWebViewFromUI(passed: Bool) {
+        isBorrowedForUI = false
+        attachWebViewToHiddenContainer()
+
+        if passed {
+            let expectedBase = AppEnvironment.current.serverAddress.main
+            if let currentHost = sharedWebView.url?.host?.lowercased(),
+               let expectedHost = URL(string: expectedBase)?.host?.lowercased(),
+               currentHost == expectedHost || currentHost.hasSuffix("." + NetworkSessionPolicy.rootDomain(from: expectedHost)) {
+                isOriginReady = true
+                currentOriginBase = expectedBase
+                // Keep same-origin context and cookies while trimming heavy page DOM to save memory.
+                sharedWebView.evaluateJavaScript("if (document.body) { document.body.innerHTML = ''; }", completionHandler: nil)
+            } else {
+                isOriginReady = false
+                currentOriginBase = nil
+            }
+            drainOriginWaiters(with: .success(()))
+        } else {
+            drainOriginWaiters(with: .failure(DiscuzError.wafChallengeCancelled))
+        }
+    }
+
+    func invalidateOrigin() {
+        DispatchQueue.main.async { [weak self] in
+            self?.isOriginReady = false
+            self?.currentOriginBase = nil
+        }
+    }
+
+    // MARK: - Public Request API
+
+    @discardableResult
+    func fetchText(
+        urlString: String,
+        method: String = "GET",
+        formParameters: [String: String]? = nil,
+        retryCount: Int = 0,
+        completion: @escaping (Result<WebKitHTTPResponse, Error>) -> Void
+    ) -> WebKitBridgeTask {
+        let task = WebKitBridgeTask()
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            self.executeFetch(
+                task: task,
+                urlString: urlString,
+                method: method,
+                formParameters: formParameters,
+                multipartPayload: nil,
+                retryCount: retryCount,
+                completion: completion
+            )
+        }
+        return task
+    }
+
+    @discardableResult
+    func uploadMultipart(
+        urlString: String,
+        fields: [String: String],
+        fileFieldName: String,
+        fileName: String,
+        mimeType: String,
+        fileData: Data,
+        retryCount: Int = 0,
+        completion: @escaping (Result<WebKitHTTPResponse, Error>) -> Void
+    ) -> WebKitBridgeTask {
+        let task = WebKitBridgeTask()
+        let base64 = fileData.base64EncodedString()
+        let payload: [String: Any] = [
+            "fields": fields,
+            "fileFieldName": fileFieldName,
+            "fileName": fileName,
+            "mimeType": mimeType,
+            "fileBase64": base64,
+        ]
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            self.executeFetch(
+                task: task,
+                urlString: urlString,
+                method: "POST",
+                formParameters: nil,
+                multipartPayload: payload,
+                retryCount: retryCount,
+                completion: completion
+            )
+        }
+        return task
+    }
+
+    // MARK: - Internal Execution & Origin Bootstrap
+
+    private func executeFetch(
+        task: WebKitBridgeTask,
+        urlString: String,
+        method: String,
+        formParameters: [String: String]?,
+        multipartPayload: [String: Any]?,
+        retryCount: Int,
+        completion: @escaping (Result<WebKitHTTPResponse, Error>) -> Void
+    ) {
+        if task.isCancelled {
+            completion(.failure(URLError(.cancelled)))
+            return
+        }
+
+        ensureOriginReady { [weak self] originResult in
+            guard let self = self else { return }
+            if task.isCancelled {
+                completion(.failure(URLError(.cancelled)))
+                return
+            }
+
+            switch originResult {
+            case .failure(let error):
+                completion(.failure(error))
+            case .success:
+                self.dispatchJSTransport(
+                    task: task,
+                    urlString: urlString,
+                    method: method,
+                    formParameters: formParameters,
+                    multipartPayload: multipartPayload,
+                    retryCount: retryCount,
+                    completion: completion
+                )
+            }
+        }
+    }
+
+    private func ensureOriginReady(completion: @escaping (Result<Void, Error>) -> Void) {
+        let expectedBase = AppEnvironment.current.serverAddress.main
+
+        if isBorrowedForUI {
+            waitingForOriginCompletions.append(completion)
+            return
+        }
+
+        if isOriginReady, currentOriginBase == expectedBase, sharedWebView.url != nil {
+            ensureHiddenContainerInWindow()
+            completion(.success(()))
+            return
+        }
+
+        waitingForOriginCompletions.append(completion)
+
+        if isBootstrappingOrigin {
+            return
+        }
+
+        isBootstrappingOrigin = true
+        ensureHiddenContainerInWindow()
+
+        let bootstrapURL = URL(string: expectedBase + "/forum.php") ?? URL(string: "https://stage1st.com/2b/forum.php")!
+        S1LogInfo("[WebKitBridge] Bootstrapping same-origin context at \(bootstrapURL.absoluteString)")
+        sharedWebView.load(URLRequest(url: bootstrapURL))
+    }
+
+    private func drainOriginWaiters(with result: Result<Void, Error>) {
+        let callbacks = waitingForOriginCompletions
+        waitingForOriginCompletions.removeAll()
+        for callback in callbacks {
+            callback(result)
+        }
+    }
+
+    private func dispatchJSTransport(
+        task: WebKitBridgeTask,
+        urlString: String,
+        method: String,
+        formParameters: [String: String]?,
+        multipartPayload: [String: Any]?,
+        retryCount: Int,
+        completion: @escaping (Result<WebKitHTTPResponse, Error>) -> Void
+    ) {
+        let requestID = UUID().uuidString
+
+        var payload: [String: Any] = [
+            "id": requestID,
+            "url": urlString,
+            "method": method,
+        ]
+        if let formParameters = formParameters {
+            payload["form"] = formParameters
+        }
+        if let multipartPayload = multipartPayload {
+            payload["multipart"] = multipartPayload
+        }
+
+        guard let jsonData = try? JSONSerialization.data(withJSONObject: payload, options: []),
+              let jsonLiteral = String(data: jsonData, encoding: .utf8) else {
+            completion(.failure(DiscuzError.serverError(message: "无法序列化请求参数")))
+            return
+        }
+
+        pendingFetchCallbacks[requestID] = { [weak self] result in
+            guard let self = self else { return }
+            if task.isCancelled {
+                completion(.failure(URLError(.cancelled)))
+                return
+            }
+
+            switch result {
+            case let .success(response):
+                let fakeHTTPResponse = HTTPURLResponse(
+                    url: response.url ?? URL(string: urlString)!,
+                    statusCode: response.statusCode,
+                    httpVersion: "HTTP/1.1",
+                    headerFields: ["Content-Type": response.contentType]
+                )
+                if WAFDetector.isWAFChallenge(requestURL: response.url ?? URL(string: urlString), response: fakeHTTPResponse, data: response.data) {
+                    if retryCount < 2 {
+                        S1LogWarn("[WebKitBridge] WAF challenge detected on \(urlString) (status: \(response.statusCode), retry: \(retryCount))")
+                        WAFChallengeCoordinator.shared.handleWAFChallenge(targetURL: URL(string: urlString), alreadyLoadedInSharedWebView: false) { [weak self] passed in
+                            guard let self = self else { return }
+                            if passed {
+                                self.executeFetch(
+                                    task: task,
+                                    urlString: urlString,
+                                    method: method,
+                                    formParameters: formParameters,
+                                    multipartPayload: multipartPayload,
+                                    retryCount: retryCount + 1,
+                                    completion: completion
+                                )
+                            } else {
+                                completion(.failure(DiscuzError.wafChallengeCancelled))
+                            }
+                        }
+                    } else {
+                        completion(.failure(DiscuzError.wafChallengeRequired))
+                    }
+                    return
+                }
+                completion(.success(response))
+            case let .failure(error):
+                completion(.failure(error))
+            }
+        }
+
+        let script = """
+        (function(req) {
+            var post = function(msg) {
+                try { window.webkit.messageHandlers.\(bridgeHandlerName).postMessage(msg); } catch (e) {}
+            };
+            try {
+                var opts = { method: req.method || 'GET', credentials: 'include' };
+                if (req.multipart) {
+                    var fd = new FormData();
+                    var fields = req.multipart.fields || {};
+                    Object.keys(fields).forEach(function(k) { fd.append(k, fields[k]); });
+                    var b64 = req.multipart.fileBase64 || '';
+                    var bin = atob(b64);
+                    var bytes = new Uint8Array(bin.length);
+                    for (var i = 0; i < bin.length; i++) { bytes[i] = bin.charCodeAt(i); }
+                    var blob = new Blob([bytes], { type: req.multipart.mimeType || 'image/jpeg' });
+                    fd.append(req.multipart.fileFieldName || 'Filedata', blob, req.multipart.fileName || 'upload.jpg');
+                    opts.body = fd;
+                } else if (req.form) {
+                    var params = new URLSearchParams();
+                    Object.keys(req.form).forEach(function(k) { params.append(k, req.form[k]); });
+                    opts.headers = { 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8' };
+                    opts.body = params.toString();
+                }
+                fetch(req.url, opts).then(function(resp) {
+                    return resp.text().then(function(text) {
+                        post({
+                            id: req.id,
+                            status: resp.status,
+                            contentType: resp.headers.get('content-type') || '',
+                            url: resp.url || req.url,
+                            body: text
+                        });
+                    });
+                }).catch(function(err) {
+                    post({ id: req.id, error: String(err) });
+                });
+            } catch (e) {
+                post({ id: req.id, error: String(e) });
+            }
+        })(\(jsonLiteral));
+        """
+
+        sharedWebView.evaluateJavaScript(script) { [weak self] _, error in
+            if let error = error {
+                if let cb = self?.pendingFetchCallbacks.removeValue(forKey: requestID) {
+                    cb(.failure(error))
+                }
+            }
+        }
+    }
+
+    // MARK: - WKScriptMessageHandler
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard message.name == bridgeHandlerName,
+              let dict = message.body as? [String: Any],
+              let requestID = dict["id"] as? String,
+              let callback = pendingFetchCallbacks.removeValue(forKey: requestID) else {
+            return
+        }
+
+        if let errorText = dict["error"] as? String {
+            S1LogWarn("[WebKitBridge] JS fetch error: \(errorText)")
+            callback(.failure(DiscuzError.serverError(message: "网络请求失败：\(errorText)")))
+            return
+        }
+
+        let status = dict["status"] as? Int ?? 0
+        let contentType = dict["contentType"] as? String ?? ""
+        let responseURLString = dict["url"] as? String
+        let body = dict["body"] as? String ?? ""
+
+        let response = WebKitHTTPResponse(
+            url: responseURLString.flatMap { URL(string: $0) },
+            statusCode: status,
+            contentType: contentType,
+            bodyText: body
+        )
+        callback(.success(response))
+    }
+
+    // MARK: - WKNavigationDelegate (Bootstrap only)
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        guard isBootstrappingOrigin, !isBorrowedForUI else { return }
+
+        bootstrapCheckWorkItem?.cancel()
+        let workItem = DispatchWorkItem { [weak self] in
+            self?.evaluateBootstrapPage()
+        }
+        bootstrapCheckWorkItem = workItem
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: workItem)
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        handleBootstrapFailure(error)
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        handleBootstrapFailure(error)
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        S1LogWarn("[WebKitBridge] WebContent process terminated; invalidating origin")
+        isOriginReady = false
+        currentOriginBase = nil
+    }
+
+    private func handleBootstrapFailure(_ error: Error) {
+        guard isBootstrappingOrigin, !isBorrowedForUI else { return }
+        let nsError = error as NSError
+        if nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled {
+            return
+        }
+        S1LogWarn("[WebKitBridge] Bootstrap failed: \(error)")
+        isBootstrappingOrigin = false
+        drainOriginWaiters(with: .failure(error))
+    }
+
+    private func evaluateBootstrapPage() {
+        guard isBootstrappingOrigin, !isBorrowedForUI else { return }
+
+        let js = """
+        (function() {
+            var title = document.title || '';
+            var html = (document.documentElement && document.documentElement.innerHTML) ? document.documentElement.innerHTML.slice(0, 4000) : '';
+            return JSON.stringify({ title: title, html: html });
+        })()
+        """
+
+        sharedWebView.evaluateJavaScript(js) { [weak self] result, _ in
+            guard let self = self, self.isBootstrappingOrigin, !self.isBorrowedForUI else { return }
+            self.isBootstrappingOrigin = false
+
+            let expectedBase = AppEnvironment.current.serverAddress.main
+
+            var isBlocked = false
+            if let jsonString = result as? String,
+               let data = jsonString.data(using: .utf8),
+               let dict = try? JSONSerialization.jsonObject(with: data) as? [String: String] {
+                let title = (dict["title"] ?? "").lowercased()
+                let html = (dict["html"] ?? "").lowercased()
+                isBlocked = html.contains("_waf_is_mobile")
+                    || html.contains("window._waf_")
+                    || html.contains("acw_sc")
+                    || html.contains("cf-browser-verification")
+                    || html.contains("turnstile")
+                    || html.contains("en_tip")
+                    || html.contains("cn_tip")
+                    || html.contains("人机验证")
+                    || html.contains("安全验证")
+                    || html.contains("滑动验证")
+                    || title.isEmpty
+            }
+
+            if isBlocked {
+                S1LogInfo("[WebKitBridge] Bootstrap page requires manual WAF verification")
+                let targetURL = self.sharedWebView.url ?? URL(string: expectedBase + "/forum.php")
+                WAFChallengeCoordinator.shared.handleWAFChallenge(targetURL: targetURL, alreadyLoadedInSharedWebView: true) { [weak self] passed in
+                    guard let self = self else { return }
+                    if passed {
+                        self.drainOriginWaiters(with: .success(()))
+                    } else {
+                        self.drainOriginWaiters(with: .failure(DiscuzError.wafChallengeCancelled))
+                    }
+                }
+            } else {
+                S1LogInfo("[WebKitBridge] Same-origin bootstrap passed without interactive challenge")
+                self.isOriginReady = true
+                self.currentOriginBase = expectedBase
+                CookieSyncManager.shared.syncWebKitToSharedStorage()
+                self.sharedWebView.evaluateJavaScript("if (document.body) { document.body.innerHTML = ''; }", completionHandler: nil)
+                self.drainOriginWaiters(with: .success(()))
+            }
+        }
+    }
+
+    private static func activeKeyWindow() -> UIWindow? {
+        if #available(iOS 13.0, *) {
+            return UIApplication.shared.connectedScenes
+                .compactMap { $0 as? UIWindowScene }
+                .flatMap { $0.windows }
+                .first { $0.isKeyWindow } ?? UIApplication.shared.windows.first
+        } else {
+            return UIApplication.shared.keyWindow
+        }
+    }
+}

@@ -7,6 +7,7 @@
 //
 
 import Alamofire
+import WebKit
 
 public extension DiscuzClient {
     /**
@@ -23,20 +24,22 @@ public extension DiscuzClient {
         noSechashBlock: @escaping () -> Void,
         hasSeccodeBlock: @escaping (_ sechash: String) -> Void,
         failureBlock: @escaping (_ error: Error) -> Void
-    ) -> Request {
+    ) -> CancellableRequest {
 
-        logOut()
-        let parameters: Parameters = [
-            "module": "secure",
-            "version": 1,
-            "mobile": "no",
-            "type": "login",
+        let urlString = generateURLString(
+            baseURL() + "/api/mobile/index.php",
+            parameters: [
+                "module": "secure",
+                "version": 1,
+                "mobile": "no",
+                "type": "login",
             ]
+        )
 
         struct CheckLoginTypeResult: Decodable {
             let variables: Variables
 
-            private enum  CodingKeys: String, CodingKey {
+            private enum CodingKeys: String, CodingKey {
                 case variables = "Variables"
             }
 
@@ -45,19 +48,16 @@ public extension DiscuzClient {
             }
         }
 
-        return validatedRequest(baseURL() + "/api/mobile/index.php", parameters: parameters).responseDecodable { (response: AFDataResponse<CheckLoginTypeResult>) in
-            switch response.result {
-            case let .success(result):
-                hasSeccodeBlock(result.variables.sechash)
-            case let .failure(error):
-                if let underlying = error.underlyingError as? DiscuzError,
-                   case .wafChallengeCancelled = underlying {
-                    failureBlock(underlying)
-                } else if case AFError.responseSerializationFailed = error {
-                    noSechashBlock()
+        return WebKitBridgeTransport.shared.fetchText(urlString: urlString) { result in
+            switch result {
+            case let .success(response):
+                if let decoded = try? JSONDecoder().decode(CheckLoginTypeResult.self, from: response.data) {
+                    hasSeccodeBlock(decoded.variables.sechash)
                 } else {
-                    failureBlock(error)
+                    noSechashBlock()
                 }
+            case let .failure(error):
+                failureBlock(error)
             }
         }
     }
@@ -67,19 +67,6 @@ public extension DiscuzClient {
         case secure(hash: String, code: String)
     }
 
-    /**
-     Request to login when seccode is not necessary.
-
-     - parameter username:             Username of account.
-     - parameter password:             Password of account.
-     - parameter secureQuestionNumber: Secure question number of account. This should be set to 0 if no question is setted.
-     - parameter secureQuestionAnswer: Answer of secure question of account.
-     - parameter authMode:             Auth mode for log in.
-     - parameter successBlock:         Executed if login request finished without network error.
-     - parameter failureBlock:         Executed if login request not finished due to network error.
-
-     - returns: Request object.
-     */
     @discardableResult
     func logIn(
         username: String,
@@ -88,7 +75,7 @@ public extension DiscuzClient {
         secureQuestionAnswer: String,
         authMode: AuthMode,
         completion: @escaping (Result<String?, Error>) -> Void
-        ) -> Request {
+    ) -> CancellableRequest {
         var URLParameters: Parameters = [
             "module": "login",
             "version": 1,
@@ -96,20 +83,20 @@ public extension DiscuzClient {
             "loginfield": "auto",
             "cookietime": 2_592_000,
             "mobile": "no",
-            ]
+        ]
 
         if case let .secure(hash, code) = authMode {
             URLParameters["sechash"] = hash
             URLParameters["seccodeverify"] = code
         }
-        let URLString = generateURLString(baseURL() + "/api/mobile/", parameters: URLParameters)
+        let URLString = generateURLString(baseURL() + "/api/mobile/index.php", parameters: URLParameters)
 
-        let bodyParameters: Parameters = [
+        let bodyParameters: [String: String] = [
             "username": username,
             "password": password,
-            "questionid": secureQuestionNumber,
+            "questionid": "\(secureQuestionNumber)",
             "answer": secureQuestionAnswer,
-            ]
+        ]
 
         struct LoginOperationResult: Decodable {
             let message: RawMessage
@@ -118,29 +105,31 @@ public extension DiscuzClient {
             }
         }
 
-        return validatedRequest(URLString, method: .post, parameters: bodyParameters, encoding: MultipartFormEncoding.default)
-            .responseDecodable { (response: AFDataResponse<LoginOperationResult>) in
-                switch response.result {
-                case .success(let operationResult):
+        return WebKitBridgeTransport.shared.fetchText(urlString: URLString, method: "POST", formParameters: bodyParameters) { result in
+            switch result {
+            case let .success(response):
+                do {
+                    let operationResult = try JSONDecoder().decode(LoginOperationResult.self, from: response.data)
                     guard operationResult.message.key.contains("login_succeed") else {
                         completion(.failure(DiscuzError.loginFailed(message: operationResult.message)))
                         return
                     }
 
+                    CookieSyncManager.shared.syncWebKitToSharedStorage()
                     AppEnvironment.current.settings.currentUsername.value = username
                     NotificationCenter.default.post(name: DiscuzClient.loginStatusDidChangeNotification, object: nil)
                     completion(.success(operationResult.message.description))
-
-                case let .failure(error):
-                    if case AFError.responseSerializationFailed = error {
-                        let code = response.response?.statusCode ?? 0
-                        let mime = response.response?.mimeType ?? ""
-                        let body = response.data.map { String(data: $0, encoding: .utf8) ?? "" } ?? ""
-                        let recoredError = DiscuzError.loginSerializationFailed(code: code, mime: mime, body: body)
-                        AppEnvironment.current.eventTracker.recordError(recoredError)
-                    }
-                    completion(.failure(error))
+                } catch {
+                    let recoredError = DiscuzError.loginSerializationFailed(
+                        code: response.statusCode,
+                        mime: response.contentType,
+                        body: String(response.bodyText.prefix(200))
+                    )
+                    completion(.failure(recoredError))
                 }
+            case let .failure(error):
+                completion(.failure(error))
+            }
         }
     }
 
@@ -166,14 +155,26 @@ public extension DiscuzClient {
         }
     }
 
-    func logOut(_ completionHandler: () -> Void = {}) {
+    func clearAuthCookiesOnly() {
         let cookieStorage = AppEnvironment.current.cookieStorage
         if let cookies = cookieStorage.cookies {
-            for cookie in cookies {
+            for cookie in cookies where NetworkSessionPolicy.isDiscuzAuthCookie(cookie) {
                 cookieStorage.deleteCookie(cookie)
             }
         }
+        DispatchQueue.main.async {
+            let store = WKWebsiteDataStore.default().httpCookieStore
+            store.getAllCookies { cookies in
+                for cookie in cookies where NetworkSessionPolicy.isDiscuzAuthCookie(cookie) {
+                    store.delete(cookie, completionHandler: nil)
+                }
+            }
+        }
+        CookieSyncManager.shared.persistSharedCookies()
+    }
 
+    func logOut(_ completionHandler: () -> Void = {}) {
+        clearAuthCookiesOnly()
         AppEnvironment.current.settings.removeValue(for: .currentUsername) // TODO: move this to finish block.
         NotificationCenter.default.post(name: DiscuzClient.loginStatusDidChangeNotification, object: nil)
         completionHandler()

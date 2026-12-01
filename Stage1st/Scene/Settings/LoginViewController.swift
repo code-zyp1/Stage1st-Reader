@@ -376,7 +376,7 @@ extension LoginViewController {
         if inLoginState() {
             let base = AppEnvironment.current.serverAddress.main
             let url = URL(string: base + "/forum.php") ?? URL(string: "https://stage1st.com/2b/forum.php")!
-            mode = .wafVerification(targetURL: url)
+            mode = .wafVerification(targetURL: url, alreadyLoaded: false)
         } else {
             mode = .webLogin
         }

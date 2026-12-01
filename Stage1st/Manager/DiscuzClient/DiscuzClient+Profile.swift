@@ -14,42 +14,67 @@ public extension DiscuzClient {
     func profile(
         userID: Int,
         completion: @escaping (Result<User, Error>) -> Void
-    ) -> Request {
+    ) -> CancellableRequest {
 
-        let parameters: Parameters = [
-            "module": "profile",
-            "version": 1,
-            "uid": userID,
-            "mobile": "no",
-        ]
+        let urlString = generateURLString(
+            baseURL() + "/api/mobile/index.php",
+            parameters: [
+                "module": "profile",
+                "version": 1,
+                "uid": userID,
+                "mobile": "no",
+            ]
+        )
 
-        return validatedRequest(baseURL() + "/api/mobile/index.php", parameters: parameters)
-            .responseDecodable { (response: AFDataResponse<User>) in
-                switch response.result {
-                case let .success(user):
+        return WebKitBridgeTransport.shared.fetchText(urlString: urlString) { result in
+            switch result {
+            case let .success(response):
+                do {
+                    let user = try JSONDecoder().decode(User.self, from: response.data)
                     completion(.success(user))
-                case let .failure(error):
+                } catch {
                     completion(.failure(error))
                 }
+            case let .failure(error):
+                completion(.failure(error))
             }
+        }
     }
 
     @discardableResult
     func notices(
         page: Int,
-        completion: @escaping (AFDataResponse<RawNoticeList>) -> Void
-    ) -> DataRequest {
+        completion: @escaping (Result<NoticeList, Error>) -> Void
+    ) -> CancellableRequest {
 
-        let parameters: Parameters = [
-            "module": "mynotelist",
-            "version": 2,
-            "view": "mypost",
-            "page": page,
-            "mobile": "no",
-        ]
+        let urlString = generateURLString(
+            baseURL() + "/api/mobile/index.php",
+            parameters: [
+                "module": "mynotelist",
+                "version": 2,
+                "view": "mypost",
+                "page": page,
+                "mobile": "no",
+            ]
+        )
 
-        return validatedRequest(baseURL() + "/api/mobile/index.php", parameters: parameters)
-            .responseDecodable(completionHandler: completion)
+        return WebKitBridgeTransport.shared.fetchText(urlString: urlString) { result in
+            switch result {
+            case let .success(response):
+                if let rawNoticeList = try? JSONDecoder().decode(RawNoticeList.self, from: response.data) {
+                    completion(.success(NoticeList(from: rawNoticeList)))
+                } else {
+                    do {
+                        let noticeList = try JSONDecoder().decode(NoticeList.self, from: response.data)
+                        completion(.success(noticeList))
+                    } catch {
+                        completion(.failure(error))
+                    }
+                }
+            case let .failure(error):
+                completion(.failure(error))
+            }
+        }
     }
 
     @discardableResult

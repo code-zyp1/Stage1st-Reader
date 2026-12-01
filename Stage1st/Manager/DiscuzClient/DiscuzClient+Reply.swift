@@ -40,42 +40,45 @@ public extension DiscuzClient {
         forumID: Int,
         topicID: Int,
         completion: @escaping (Result<ReplyUploadContext, Error>) -> Void
-    ) -> Request {
-        let parameters: Parameters = [
-            "mod": "post",
-            "action": "reply",
-            "fid": forumID,
-            "tid": topicID,
-            "inajax": "yes"
-        ]
+    ) -> CancellableRequest {
+        let urlString = generateURLString(
+            baseURL() + "/forum.php",
+            parameters: [
+                "mod": "post",
+                "action": "reply",
+                "fid": forumID,
+                "tid": topicID,
+                "inajax": "yes"
+            ]
+        )
 
-        return validatedRequest(baseURL() + "/forum.php", parameters: parameters)
-            .responseString { response in
-                switch response.result {
-                case let .success(html):
-                    func firstCapture(_ pattern: String) -> String? {
-                        guard let regex = try? NSRegularExpression(pattern: pattern, options: []),
-                              let match = regex.firstMatch(in: html, options: [], range: NSRange(html.startIndex..., in: html)),
-                              let range = Range(match.range(at: 1), in: html) else {
-                            return nil
-                        }
-                        return String(html[range])
+        return WebKitBridgeTransport.shared.fetchText(urlString: urlString) { result in
+            switch result {
+            case let .success(response):
+                let html = response.bodyText
+                func firstCapture(_ pattern: String) -> String? {
+                    guard let regex = try? NSRegularExpression(pattern: pattern, options: []),
+                          let match = regex.firstMatch(in: html, options: [], range: NSRange(html.startIndex..., in: html)),
+                          let range = Range(match.range(at: 1), in: html) else {
+                        return nil
                     }
-
-                    guard let uid = firstCapture(#"name="uid"\s+value="(\d+)""#),
-                          let hash = firstCapture(#"name="hash"\s+value="([a-fA-F0-9]+)""#) else {
-                        let serverMsg = firstCapture(#"errorhandle_\('([^']+)'"#)
-                            ?? "无法获取上传权限（请确认已登录且当前版块允许发图）"
-                        completion(.failure(DiscuzError.uploadContextUnavailable(message: serverMsg)))
-                        return
-                    }
-
-                    let limitMB = firstCapture(#"小于\s*(\d+)\s*MB"#).flatMap { Int($0) } ?? 4
-                    completion(.success(ReplyUploadContext(uid: uid, hash: hash, sizeLimitMB: max(1, limitMB))))
-                case let .failure(error):
-                    completion(.failure(error.underlyingError ?? error))
+                    return String(html[range])
                 }
+
+                guard let uid = firstCapture(#"name="uid"\s+value="(\d+)""#),
+                      let hash = firstCapture(#"name="hash"\s+value="([a-fA-F0-9]+)""#) else {
+                    let serverMsg = firstCapture(#"errorhandle_\('([^']+)'"#)
+                        ?? "无法获取上传权限（请确认已登录且当前版块允许发图）"
+                    completion(.failure(DiscuzError.uploadContextUnavailable(message: serverMsg)))
+                    return
+                }
+
+                let limitMB = firstCapture(#"小于\s*(\d+)\s*MB"#).flatMap { Int($0) } ?? 4
+                completion(.success(ReplyUploadContext(uid: uid, hash: hash, sizeLimitMB: max(1, limitMB))))
+            case let .failure(error):
+                completion(.failure(error))
             }
+        }
     }
 
     @discardableResult
@@ -87,7 +90,7 @@ public extension DiscuzClient {
         mimeType: String,
         fileIndex: Int,
         completion: @escaping (Result<String, Error>) -> Void
-    ) -> Request {
+    ) -> CancellableRequest {
         let urlString = generateURLString(
             baseURL() + "/misc.php",
             parameters: [
@@ -101,29 +104,30 @@ public extension DiscuzClient {
         let ext = (fileName as NSString).pathExtension.lowercased()
         let fileTypeField = ext.isEmpty ? ".jpg" : ".\(ext)"
 
-        return session.upload(
-            multipartFormData: { formData in
-                formData.append(Data(context.uid.utf8), withName: "uid")
-                formData.append(Data(context.hash.utf8), withName: "hash")
-                formData.append(Data("image".utf8), withName: "type")
-                formData.append(Data(fileTypeField.utf8), withName: "filetype")
-                formData.append(Data("\(imageData.count)".utf8), withName: "size")
-                formData.append(Data("WU_FILE_\(fileIndex)".utf8), withName: "id")
-                formData.append(imageData, withName: "Filedata", fileName: fileName, mimeType: mimeType)
-            },
-            to: urlString
-        )
-        .validateNotWAF()
-        .responseString { response in
-            switch response.result {
-            case let .success(rawBody):
-                let trimmed = rawBody.trimmingCharacters(in: .whitespacesAndNewlines)
-                // Case 1: Pure numeric attachment ID (standard on S1)
+        let fields: [String: String] = [
+            "uid": context.uid,
+            "hash": context.hash,
+            "type": "image",
+            "filetype": fileTypeField,
+            "size": "\(imageData.count)",
+            "id": "WU_FILE_\(fileIndex)"
+        ]
+
+        return WebKitBridgeTransport.shared.uploadMultipart(
+            urlString: urlString,
+            fields: fields,
+            fileFieldName: "Filedata",
+            fileName: fileName,
+            mimeType: mimeType,
+            fileData: imageData
+        ) { result in
+            switch result {
+            case let .success(response):
+                let trimmed = response.bodyText.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !trimmed.isEmpty, trimmed.allSatisfy({ $0.isNumber }), let aidNum = Int(trimmed), aidNum > 0 {
                     completion(.success(trimmed))
                     return
                 }
-                // Case 2: Pipe-delimited Discuz upload response (e.g. DISCUZUPLOAD|0|<aid>|...)
                 let parts = trimmed.split(separator: "|")
                 if parts.count >= 3, parts[0].uppercased().contains("DISCUZUPLOAD"),
                    parts[1] == "0",
@@ -134,7 +138,7 @@ public extension DiscuzClient {
                 S1LogWarn("[Upload] Unexpected swfupload response: \(trimmed.prefix(200))")
                 completion(.failure(DiscuzError.uploadImageFailed(message: "图片上传失败（返回：\(trimmed.prefix(40))）")))
             case let .failure(error):
-                completion(.failure(error.underlyingError ?? error))
+                completion(.failure(error))
             }
         }
     }
@@ -145,27 +149,29 @@ public extension DiscuzClient {
         page: Int,
         floorID: Int,
         forumID: Int,
-        completion: @escaping (Result<Data, AFError>) -> Void
-    ) -> Request {
+        completion: @escaping (Result<Data, Error>) -> Void
+    ) -> CancellableRequest {
 
-        let parameters: Parameters = [
-            "mod": "post",
-            "action": "reply",
-            "fid": forumID,
-            "tid": topicID,
-            "repquote": floorID,
-            "extra": "",
-            "page": page,
-            "infloat": "yes",
-            "handlekey": "reply",
-            "inajax": 1,
-            "ajaxtarget": "fwin_content_reply"
-        ]
+        let urlString = generateURLString(
+            baseURL() + "/forum.php",
+            parameters: [
+                "mod": "post",
+                "action": "reply",
+                "fid": forumID,
+                "tid": topicID,
+                "repquote": floorID,
+                "extra": "",
+                "page": page,
+                "infloat": "yes",
+                "handlekey": "reply",
+                "inajax": 1,
+                "ajaxtarget": "fwin_content_reply"
+            ]
+        )
 
-        return validatedRequest(baseURL() + "/forum.php", parameters: parameters)
-            .responseData { response in
-                completion(response.result)
-            }
+        return WebKitBridgeTransport.shared.fetchText(urlString: urlString) { result in
+            completion(result.map { $0.data })
+        }
     }
 
     @discardableResult
@@ -174,8 +180,8 @@ public extension DiscuzClient {
         page: Int,
         forumID: Int,
         parameters: [String: Any],
-        completion: @escaping (Result<Void, AFError>) -> Void
-    ) -> Request {
+        completion: @escaping (Result<Void, Error>) -> Void
+    ) -> CancellableRequest {
 
         let urlParameters: Parameters = [
             "mod": "post",
@@ -190,16 +196,18 @@ public extension DiscuzClient {
 
         let urlString = generateURLString(baseURL() + "/forum.php", parameters: urlParameters)
 
-        var bodyParameters: Parameters = parameters
+        var stringParams = [String: String]()
+        for (key, value) in parameters {
+            stringParams[key] = "\(value)"
+        }
         if let message = parameters["message"] as? String {
             for aid in DiscuzClient.extractAttachedImageIDs(from: message) {
-                bodyParameters["attachnew[\(aid)][description]"] = ""
+                stringParams["attachnew[\(aid)][description]"] = ""
             }
         }
 
-        return validatedRequest(urlString, method: .post, parameters: bodyParameters)
-            .responseData { response in
-                completion(response.result.map({ _ in () }))
+        return WebKitBridgeTransport.shared.fetchText(urlString: urlString, method: "POST", formParameters: stringParams) { result in
+            completion(result.map { _ in () })
         }
     }
 
@@ -209,8 +217,8 @@ public extension DiscuzClient {
         forumID: Int,
         formhash: String,
         text: String,
-        completion: @escaping (Result<Void, AFError>) -> Void
-    ) -> Request {
+        completion: @escaping (Result<Void, Error>) -> Void
+    ) -> CancellableRequest {
 
         let urlParameters: Parameters = [
             "mod": "post",
@@ -226,7 +234,7 @@ public extension DiscuzClient {
 
         let urlString = generateURLString(baseURL() + "/forum.php", parameters: urlParameters)
 
-        var bodyParameters: Parameters = [
+        var bodyParameters: [String: String] = [
             "posttime": "\(Int(Date().timeIntervalSince1970))",
             "formhash": formhash,
             "usesig": "1",
@@ -238,9 +246,8 @@ public extension DiscuzClient {
             bodyParameters["attachnew[\(aid)][description]"] = ""
         }
 
-        return validatedRequest(urlString, method: .post, parameters: bodyParameters)
-            .responseData { response in
-                completion(response.result.map({ _ in () }))
+        return WebKitBridgeTransport.shared.fetchText(urlString: urlString, method: "POST", formParameters: bodyParameters) { result in
+            completion(result.map { _ in () })
         }
     }
 }

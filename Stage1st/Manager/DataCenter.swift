@@ -23,7 +23,7 @@ class DataCenter: NSObject {
 
     private var topicListCache = [Int: [S1Topic]]()
     private var topicListCachePageNumber = [Int: Int]()
-    private var workingRequests = [Request]()
+    private var workingRequests = [CancellableRequest]()
 
     var lastDailyTaskFinishDate: [String: Date] {
         get { AppEnvironment.current.settings.lastDailyTaskDate.value }
@@ -226,7 +226,7 @@ extension DataCenter {
 // MARK: - Content
 extension DataCenter {
     @discardableResult
-    fileprivate func requestFloorsFromServer(_ topic: S1Topic, _ page: Int, _ completion: @escaping (Result<([Floor], Bool), Error>) -> Void) -> Request {
+    fileprivate func requestFloorsFromServer(_ topic: S1Topic, _ page: Int, _ completion: @escaping (Result<([Floor], Bool), Error>) -> Void) -> CancellableRequest {
         return apiManager.floors(in: Int(truncating: topic.topicID), page: page) { [weak self] (result) in
             guard let strongSelf = self else { return }
 
@@ -494,7 +494,7 @@ extension DataCenter {
 extension DataCenter {
     func cancelRequest() {
         while let request = workingRequests.popLast() {
-            request.cancel()
+            request.cancelRequest()
         }
     }
 }

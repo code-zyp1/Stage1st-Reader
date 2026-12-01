@@ -226,38 +226,10 @@ extension NoticeViewController {
     }
     
     private func loadNotices() {
-        AppEnvironment.current.apiService.notices(page: 1) { [weak self] (response) in
+        AppEnvironment.current.apiService.notices(page: 1) { [weak self] result in
             guard let strongSelf = self else { return }
             
-            switch response.result {
-            case .success(let rawNoticeList):
-                let noticeList = NoticeList(from: rawNoticeList)
-                let notices = noticeList.list.sorted(by: { $0.dateline > $1.dateline })
-                strongSelf.state.value = .loaded(notices)
-            case .failure(let error):
-                if case AFError.responseSerializationFailed(.decodingFailed(let decodingError)) = error {
-                    strongSelf.tryFallbackDecoding()
-                } else {
-                    strongSelf.state.value = .error(.networkError(error))
-                }
-            }
-        }
-    }
-    
-    private func tryFallbackDecoding() {
-        AppEnvironment.current.apiService.session.request(
-            AppEnvironment.current.apiService.baseURL() + "/api/mobile/index.php",
-            parameters: [
-                "module": "mynotelist",
-                "version": 2,
-                "view": "mypost", 
-                "page": 1,
-                "mobile": "no"
-            ]
-        ).responseDecodable { [weak self] (response: AFDataResponse<NoticeList>) in
-            guard let strongSelf = self else { return }
-            
-            switch response.result {
+            switch result {
             case .success(let noticeList):
                 let notices = noticeList.list.sorted(by: { $0.dateline > $1.dateline })
                 strongSelf.state.value = .loaded(notices)

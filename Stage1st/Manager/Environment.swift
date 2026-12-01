@@ -123,6 +123,7 @@ class Environment: NSObject {
             settings.customServerBaseURL.value = nil
             serverAddress = ServerAddress.default
         }
+        WebKitBridgeTransport.shared.invalidateOrigin()
         S1LogInfo("[ServerAddress] Switched active server address to \(serverAddress.main)")
     }
 

@@ -10,11 +10,37 @@ import Foundation
 import WebKit
 
 enum NetworkSessionPolicy {
-    /// Unified modern mobile Safari User-Agent shared across Alamofire, WKWebView, and image downloader
-    /// so WAF cookies bound to User-Agent remain valid across all components.
-    static let unifiedUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.6 Mobile/15E148 Safari/604.1"
+    private static let fallbackUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.6 Mobile/15E148 Safari/604.1"
+    private static var detectedWebKitUserAgent: String?
+    private static var probeWebView: WKWebView?
+
+    /// Returns the real native WKWebView User-Agent of the current device once probed,
+    /// ensuring Alamofire, image downloads, and WKWebView share the exact same fingerprint.
+    static var unifiedUserAgent: String {
+        return detectedWebKitUserAgent ?? fallbackUserAgent
+    }
 
     static let defaultAcceptLanguage = "zh-CN,zh-Hans;q=0.9,en;q=0.8"
+
+    /// Probe the device's genuine WKWebView navigator.userAgent once on startup without modifying WebKit's fingerprint.
+    static func warmUpRealUserAgent(completion: (() -> Void)? = nil) {
+        DispatchQueue.main.async {
+            if detectedWebKitUserAgent != nil {
+                completion?()
+                return
+            }
+            let wv = WKWebView(frame: .zero)
+            probeWebView = wv
+            wv.evaluateJavaScript("navigator.userAgent") { result, _ in
+                if let ua = result as? String, !ua.isEmpty {
+                    detectedWebKitUserAgent = ua
+                    S1LogInfo("[NetworkPolicy] Captured native WKWebView User-Agent: \(ua)")
+                }
+                probeWebView = nil
+                completion?()
+            }
+        }
+    }
 
     static func makeDefaultSessionConfiguration() -> URLSessionConfiguration {
         let configuration = URLSessionConfiguration.default
@@ -22,10 +48,15 @@ enum NetworkSessionPolicy {
         configuration.httpShouldSetCookies = true
         configuration.httpCookieAcceptPolicy = .always
         var headers = configuration.httpAdditionalHeaders ?? [:]
-        headers["User-Agent"] = unifiedUserAgent
         headers["Accept-Language"] = defaultAcceptLanguage
         configuration.httpAdditionalHeaders = headers
         return configuration
+    }
+
+    static func isDiscuzAuthCookie(_ cookie: HTTPCookie) -> Bool {
+        let name = cookie.name.lowercased()
+        let authSuffixes = ["_auth", "_saltkey", "_sid", "_ulastactivity", "_lastcheckfeed", "_checkfollow", "_lip", "_nofavfid"]
+        return authSuffixes.contains { name.hasSuffix($0) }
     }
 
     static func currentBaseHost() -> String? {
@@ -199,6 +230,9 @@ enum WAFDetector {
         "window._waf_",
         "acw_sc__v",
         "aliyun_waf",
+        "denied by http_security_level",
+        "en_tip",
+        "cn_tip",
         "cf-browser-verification",
         "__cf_chl",
         "challenge-platform",

@@ -48,7 +48,6 @@ class WebViewController: UIViewController, WKNavigationDelegate, WKUIDelegate {
         webView.scrollView.backgroundColor = .clear
         webView.scrollView.indicatorStyle = .default
         webView.isOpaque = false
-        webView.customUserAgent = NetworkSessionPolicy.unifiedUserAgent
         webView.navigationDelegate = self
         webView.uiDelegate = self
         let progressObserver = webView.observe(\.estimatedProgress, options: [.new]) { [weak self] (webView, change) in
