@@ -3,6 +3,15 @@ name: Build Unsigned IPA
 on:
   workflow_dispatch:
     inputs:
+      runner:
+        description: "macOS runner label"
+        required: false
+        default: "macos-15-intel"
+        type: choice
+        options:
+          - macos-15-intel
+          - macos-15
+          - macos-latest
       run_tests:
         description: "Run unit tests on iOS Simulator before building IPA"
         required: false
@@ -11,7 +20,7 @@ on:
 
 jobs:
   build-ipa:
-    runs-on: macos-latest
+    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
     steps:
       - name: Checkout repository with submodules
         uses: actions/checkout@v4
@@ -38,9 +47,9 @@ jobs:
           path: |
             Pods
             ~/Library/Caches/CocoaPods
-          key: ${{ runner.os }}-pods-${{ hashFiles('Podfile.lock') }}
+          key: ${{ runner.os }}-${{ runner.arch }}-pods-${{ hashFiles('Podfile.lock') }}
           restore-keys: |
-            ${{ runner.os }}-pods-
+            ${{ runner.os }}-${{ runner.arch }}-pods-
 
       - name: Install CocoaPods dependencies
         run: |
