@@ -280,7 +280,22 @@ final class WebKitBridgeTransport: NSObject {
         }
     }
 
-    private func dispatchJSTransport(
+    private static func activeKeyWindow() -> UIWindow? {
+        if #available(iOS 13.0, *) {
+            return UIApplication.shared.connectedScenes
+                .compactMap { $0 as? UIWindowScene }
+                .flatMap { $0.windows }
+                .first { $0.isKeyWindow } ?? UIApplication.shared.windows.first
+        } else {
+            return UIApplication.shared.keyWindow
+        }
+    }
+}
+
+// MARK: - JS Fetch Dispatch & Post-WAF Backoff
+
+private extension WebKitBridgeTransport {
+    func dispatchJSTransport(
         task: WebKitBridgeTask,
         urlString: String,
         method: String,
@@ -354,7 +369,7 @@ final class WebKitBridgeTransport: NSObject {
         }
     }
 
-    private func handleWAFResponse(
+    func handleWAFResponse(
         task: WebKitBridgeTask,
         urlString: String,
         method: String,
@@ -367,8 +382,6 @@ final class WebKitBridgeTransport: NSObject {
     ) {
         S1LogWarn("[WebKitBridge] WAF hit url=\(urlString) status=\(response.statusCode) ct=\(response.contentType) prompted=\(didPromptWAF) backoff=\(backoffRound) preview=\(response.bodyText.prefix(100))")
 
-        // If we already prompted the user (or recently passed), silently retry with exponential backoff
-        // instead of popping another modal immediately while ESA edge nodes propagate acw_sc__v3.
         if didPromptWAF || WAFChallengeCoordinator.shared.isWithinPostPassGracePeriod {
             if backoffRound < postVerifyBackoffDelays.count {
                 let delay = postVerifyBackoffDelays[backoffRound]
@@ -410,7 +423,7 @@ final class WebKitBridgeTransport: NSObject {
         }
     }
 
-    private func buildFetchScript(jsonLiteral: String) -> String {
+    func buildFetchScript(jsonLiteral: String) -> String {
         return """
         (function(req) {
             var post = function(msg) {
@@ -464,17 +477,6 @@ final class WebKitBridgeTransport: NSObject {
             }
         })(\(jsonLiteral));
         """
-    }
-
-    private static func activeKeyWindow() -> UIWindow? {
-        if #available(iOS 13.0, *) {
-            return UIApplication.shared.connectedScenes
-                .compactMap { $0 as? UIWindowScene }
-                .flatMap { $0.windows }
-                .first { $0.isKeyWindow } ?? UIApplication.shared.windows.first
-        } else {
-            return UIApplication.shared.keyWindow
-        }
     }
 }
 
