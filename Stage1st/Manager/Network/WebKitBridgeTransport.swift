@@ -49,7 +49,7 @@ private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
     }
 }
 
-final class WebKitBridgeTransport: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
+final class WebKitBridgeTransport: NSObject {
     static let shared = WebKitBridgeTransport()
 
     private let bridgeHandlerName = "s1Bridge"
@@ -407,8 +407,21 @@ final class WebKitBridgeTransport: NSObject, WKNavigationDelegate, WKScriptMessa
         }
     }
 
-    // MARK: - WKScriptMessageHandler
+    private static func activeKeyWindow() -> UIWindow? {
+        if #available(iOS 13.0, *) {
+            return UIApplication.shared.connectedScenes
+                .compactMap { $0 as? UIWindowScene }
+                .flatMap { $0.windows }
+                .first { $0.isKeyWindow } ?? UIApplication.shared.windows.first
+        } else {
+            return UIApplication.shared.keyWindow
+        }
+    }
+}
 
+// MARK: - WKScriptMessageHandler
+
+extension WebKitBridgeTransport: WKScriptMessageHandler {
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         guard message.name == bridgeHandlerName,
               let dict = message.body as? [String: Any],
@@ -436,9 +449,11 @@ final class WebKitBridgeTransport: NSObject, WKNavigationDelegate, WKScriptMessa
         )
         callback(.success(response))
     }
+}
 
-    // MARK: - WKNavigationDelegate (Bootstrap only)
+// MARK: - WKNavigationDelegate (Bootstrap only)
 
+extension WebKitBridgeTransport: WKNavigationDelegate {
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         guard isBootstrappingOrigin, !isBorrowedForUI else { return }
 
@@ -530,17 +545,6 @@ final class WebKitBridgeTransport: NSObject, WKNavigationDelegate, WKScriptMessa
                 self.sharedWebView.evaluateJavaScript("if (document.body) { document.body.innerHTML = ''; }", completionHandler: nil)
                 self.drainOriginWaiters(with: .success(()))
             }
-        }
-    }
-
-    private static func activeKeyWindow() -> UIWindow? {
-        if #available(iOS 13.0, *) {
-            return UIApplication.shared.connectedScenes
-                .compactMap { $0 as? UIWindowScene }
-                .flatMap { $0.windows }
-                .first { $0.isKeyWindow } ?? UIApplication.shared.windows.first
-        } else {
-            return UIApplication.shared.keyWindow
         }
     }
 }
