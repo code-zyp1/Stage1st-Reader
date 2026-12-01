@@ -122,11 +122,9 @@ final class WebKitBridgeTransport: NSObject {
             let expectedBase = AppEnvironment.current.serverAddress.main
             if let currentHost = sharedWebView.url?.host?.lowercased(),
                let expectedHost = URL(string: expectedBase)?.host?.lowercased(),
-               currentHost == expectedHost || currentHost.hasSuffix("." + NetworkSessionPolicy.rootDomain(from: expectedHost)) {
+               NetworkSessionPolicy.rootDomain(from: currentHost) == NetworkSessionPolicy.rootDomain(from: expectedHost) {
                 isOriginReady = true
                 currentOriginBase = expectedBase
-                // Keep same-origin context and cookies while trimming heavy page DOM to save memory.
-                sharedWebView.evaluateJavaScript("if (document.body) { document.body.innerHTML = ''; }", completionHandler: nil)
             } else {
                 isOriginReady = false
                 currentOriginBase = nil
@@ -326,8 +324,8 @@ final class WebKitBridgeTransport: NSObject {
                     headerFields: ["Content-Type": response.contentType]
                 )
                 if WAFDetector.isWAFChallenge(requestURL: response.url ?? URL(string: urlString), response: fakeHTTPResponse, data: response.data) {
-                    if retryCount < 2 {
-                        S1LogWarn("[WebKitBridge] WAF challenge detected on \(urlString) (status: \(response.statusCode), retry: \(retryCount))")
+                    S1LogWarn("[WebKitBridge] WAF hit url=\(urlString) status=\(response.statusCode) ct=\(response.contentType) preview=\(response.bodyText.prefix(120))")
+                    if retryCount < 1 {
                         WAFChallengeCoordinator.shared.handleWAFChallenge(targetURL: URL(string: urlString), alreadyLoadedInSharedWebView: false) { [weak self] passed in
                             guard let self = self else { return }
                             if passed {
@@ -379,7 +377,18 @@ final class WebKitBridgeTransport: NSObject {
                     opts.headers = { 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8' };
                     opts.body = params.toString();
                 }
-                fetch(req.url, opts).then(function(resp) {
+                var fetchUrl = req.url;
+                try {
+                    var parsed = new URL(req.url, location.href);
+                    if (parsed.hostname !== location.hostname) {
+                        var pParts = parsed.hostname.split('.').slice(-2).join('.');
+                        var lParts = location.hostname.split('.').slice(-2).join('.');
+                        if (pParts === lParts) {
+                            fetchUrl = parsed.pathname + parsed.search;
+                        }
+                    }
+                } catch (e) {}
+                fetch(fetchUrl, opts).then(function(resp) {
                     return resp.text().then(function(text) {
                         post({
                             id: req.id,

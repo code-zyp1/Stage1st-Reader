@@ -22,7 +22,9 @@ final class WAFChallengeCoordinator {
     private(set) var isPresenting = false
     private var pendingCompletions: [(Bool) -> Void] = []
     private var lastCancelledDate: Date?
+    private var lastPassedDate: Date?
     private let cancelCooldown: TimeInterval = 10.0
+    private let postPassCooldown: TimeInterval = 4.0
 
     private init() {}
 
@@ -43,6 +45,15 @@ final class WAFChallengeCoordinator {
                let lastCancelled = self.lastCancelledDate,
                Date().timeIntervalSince(lastCancelled) < self.cancelCooldown {
                 S1LogDebug("[WAF] Skipping prompt due to recent user cancellation cooldown")
+                completion(false)
+                return
+            }
+
+            if !self.isPresenting,
+               let lastPassed = self.lastPassedDate,
+               Date().timeIntervalSince(lastPassed) < self.postPassCooldown {
+                S1LogWarn("[WAF] Hit WAF immediately after user dismissed sheet; avoiding instant re-pop")
+                Toast.shared.post(message: "验证未生效，请下拉刷新或稍后重试", duration: .second(2.5))
                 completion(false)
                 return
             }
@@ -105,7 +116,10 @@ final class WAFChallengeCoordinator {
         let sharedWebView = WebKitBridgeTransport.shared.borrowWebViewForUI()
         let challengeVC = WAFChallengeViewController(mode: mode, webView: sharedWebView) { [weak self] passed in
             guard let self = self else { return }
-            if !passed {
+            self.isPresenting = false
+            if passed {
+                self.lastPassedDate = Date()
+            } else {
                 self.lastCancelledDate = Date()
             }
             WebKitBridgeTransport.shared.returnWebViewFromUI(passed: passed)
@@ -380,29 +394,28 @@ final class WAFChallengeViewController: UIViewController, WKNavigationDelegate, 
             shouldRefreshUser = false
         }
 
-        let finalize: () -> Void = { [weak self] in
+        // Sync cookies asynchronously in the background — never block dismissing the modal on WKHTTPCookieStore.
+        if syncCookies {
+            CookieSyncManager.shared.syncWebKitToSharedStorage()
+        }
+
+        let afterDismiss: () -> Void = { [weak self] in
             guard let self = self else { return }
-            if dismissSelf {
-                self.dismiss(animated: true) {
-                    self.onComplete(passed)
-                    if shouldRefreshUser {
-                        Self.refreshUsernameAfterWebLogin()
-                    }
-                }
-            } else {
-                self.onComplete(passed)
-                if shouldRefreshUser {
-                    Self.refreshUsernameAfterWebLogin()
-                }
+            self.onComplete(passed)
+            if shouldRefreshUser {
+                Self.refreshUsernameAfterWebLogin()
             }
         }
 
-        if syncCookies {
-            CookieSyncManager.shared.syncWebKitToSharedStorage {
-                finalize()
+        if dismissSelf {
+            let controllerToDismiss = self.navigationController ?? self
+            if controllerToDismiss.presentingViewController != nil {
+                controllerToDismiss.dismiss(animated: true, completion: afterDismiss)
+            } else {
+                self.dismiss(animated: true, completion: afterDismiss)
             }
         } else {
-            finalize()
+            afterDismiss()
         }
     }
 
