@@ -55,6 +55,7 @@ final class WebKitBridgeTransport: NSObject {
 
     private let bridgeHandlerName = "s1Bridge"
     private let postVerifyBackoffDelays: [TimeInterval] = [0.8, 1.5, 3.0]
+    private let serverErrorRetryDelays: [TimeInterval] = [0.5, 1.2]
     private let hiddenContainerView: UIView
     private(set) var sharedWebView: WKWebView
 
@@ -164,6 +165,7 @@ final class WebKitBridgeTransport: NSObject {
                 multipartPayload: nil,
                 didPromptWAF: false,
                 backoffRound: 0,
+                serverErrorRound: 0,
                 completion: completion
             )
         }
@@ -197,6 +199,7 @@ final class WebKitBridgeTransport: NSObject {
                 multipartPayload: payload,
                 didPromptWAF: false,
                 backoffRound: 0,
+                serverErrorRound: 0,
                 completion: completion
             )
         }
@@ -213,6 +216,7 @@ final class WebKitBridgeTransport: NSObject {
         multipartPayload: [String: Any]?,
         didPromptWAF: Bool,
         backoffRound: Int,
+        serverErrorRound: Int,
         completion: @escaping (Result<WebKitHTTPResponse, Error>) -> Void
     ) {
         if task.isCancelled {
@@ -239,6 +243,7 @@ final class WebKitBridgeTransport: NSObject {
                     multipartPayload: multipartPayload,
                     didPromptWAF: didPromptWAF,
                     backoffRound: backoffRound,
+                    serverErrorRound: serverErrorRound,
                     completion: completion
                 )
             }
@@ -304,6 +309,7 @@ private extension WebKitBridgeTransport {
         multipartPayload: [String: Any]?,
         didPromptWAF: Bool,
         backoffRound: Int,
+        serverErrorRound: Int,
         completion: @escaping (Result<WebKitHTTPResponse, Error>) -> Void
     ) {
         let requestID = UUID().uuidString
@@ -359,6 +365,33 @@ private extension WebKitBridgeTransport {
                     )
                     return
                 }
+                if response.statusCode >= 500 || response.statusCode == 429 {
+                    let summary = WAFDetector.plainTextSummary(from: response.bodyText, maxLength: 240)
+                    S1LogWarn("[WebKitBridge] Server HTTP \(response.statusCode) url=\(urlString) retry=\(serverErrorRound) summary=\(summary)")
+                    if method.uppercased() == "GET", serverErrorRound < self.serverErrorRetryDelays.count {
+                        let delay = self.serverErrorRetryDelays[serverErrorRound]
+                        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                            self?.executeFetch(
+                                task: task,
+                                urlString: urlString,
+                                method: method,
+                                formParameters: formParameters,
+                                multipartPayload: multipartPayload,
+                                didPromptWAF: didPromptWAF,
+                                backoffRound: backoffRound,
+                                serverErrorRound: serverErrorRound + 1,
+                                completion: completion
+                            )
+                        }
+                        return
+                    }
+                    let shortSummary = WAFDetector.plainTextSummary(from: response.bodyText, maxLength: 80)
+                    let message = shortSummary.isEmpty
+                        ? "服务器返回 HTTP \(response.statusCode)，请稍后重试"
+                        : "服务器错误 (\(response.statusCode))：\(shortSummary)"
+                    completion(.failure(DiscuzError.serverError(message: message)))
+                    return
+                }
                 S1LogDebug("[WebKitBridge] OK \(response.statusCode) \(urlString) len=\(response.bodyText.count)")
                 completion(.success(response))
             case let .failure(error):
@@ -385,7 +418,8 @@ private extension WebKitBridgeTransport {
         backoffRound: Int,
         completion: @escaping (Result<WebKitHTTPResponse, Error>) -> Void
     ) {
-        S1LogWarn("[WebKitBridge] WAF hit url=\(urlString) status=\(response.statusCode) xTengine=\(response.tengineError) ct=\(response.contentType) prompted=\(didPromptWAF) backoff=\(backoffRound) preview=\(response.bodyText.prefix(100))")
+        let preview = WAFDetector.plainTextSummary(from: response.bodyText, maxLength: 240)
+        S1LogWarn("[WebKitBridge] WAF hit url=\(urlString) status=\(response.statusCode) xTengine=\(response.tengineError) ct=\(response.contentType) prompted=\(didPromptWAF) backoff=\(backoffRound) summary=\(preview)")
 
         if didPromptWAF || WAFChallengeCoordinator.shared.isWithinPostPassGracePeriod {
             if backoffRound < postVerifyBackoffDelays.count {
@@ -400,6 +434,7 @@ private extension WebKitBridgeTransport {
                         multipartPayload: multipartPayload,
                         didPromptWAF: true,
                         backoffRound: backoffRound + 1,
+                        serverErrorRound: 0,
                         completion: completion
                     )
                 }
@@ -420,6 +455,7 @@ private extension WebKitBridgeTransport {
                     multipartPayload: multipartPayload,
                     didPromptWAF: true,
                     backoffRound: 0,
+                    serverErrorRound: 0,
                     completion: completion
                 )
             } else {

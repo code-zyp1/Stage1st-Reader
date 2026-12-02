@@ -337,6 +337,12 @@ enum WAFDetector {
             }
         }
 
+        // Discuz PHP / database error pages (e.g. HTTP 503 "stage1st.com - System Error") without WAF headers/markers
+        // are backend server errors, NOT WAF challenges.
+        if isDiscuzSystemErrorPage(lowercasedBody: lowercased) {
+            return false
+        }
+
         // Mobile API endpoints always return JSON; receiving HTML or challenge status indicates WAF interception
         if isMobileAPI {
             if mimeType.contains("text/html") {
@@ -345,16 +351,35 @@ enum WAFDetector {
             if lowercased.hasPrefix("<!doctype") || lowercased.hasPrefix("<html") || lowercased.hasPrefix("<script") {
                 return true
             }
-            if [403, 405, 429, 503, 520, 521, 522, 523, 524, 525].contains(statusCode) && !lowercased.hasPrefix("{") {
+            if [403, 405, 429, 520, 521, 522, 523, 524, 525].contains(statusCode) && !lowercased.hasPrefix("{") {
                 return true
             }
         }
 
         // Non-API endpoints (forum.php / misc.php) with blocking status and HTML challenge
-        if [403, 405, 429, 503].contains(statusCode) && (mimeType.contains("text/html") || lowercased.hasPrefix("<!doctype") || lowercased.hasPrefix("<html")) {
+        if [403, 405, 429].contains(statusCode) && (mimeType.contains("text/html") || lowercased.hasPrefix("<!doctype") || lowercased.hasPrefix("<html")) {
             return true
         }
 
         return false
+    }
+
+    static func isDiscuzSystemErrorPage(lowercasedBody: String) -> Bool {
+        return lowercasedBody.contains("system error")
+            || lowercasedBody.contains("discuz! database error")
+            || lowercasedBody.contains("discuz! system error")
+            || lowercasedBody.contains("php debug")
+    }
+
+    static func plainTextSummary(from body: String, maxLength: Int = 240) -> String {
+        let prefix = String(body.prefix(4000))
+        let flattened = prefix
+            .replacingOccurrences(of: "<style[\\s\\S]*?</style>", with: " ", options: [.regularExpression, .caseInsensitive])
+            .replacingOccurrences(of: "<script[\\s\\S]*?</script>", with: " ", options: [.regularExpression, .caseInsensitive])
+            .replacingOccurrences(of: "<[^>]+>", with: " ", options: .regularExpression)
+            .replacingOccurrences(of: "&nbsp;", with: " ")
+            .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return String(flattened.prefix(maxLength))
     }
 }

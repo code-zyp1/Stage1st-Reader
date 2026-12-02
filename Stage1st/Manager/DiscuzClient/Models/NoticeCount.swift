@@ -23,11 +23,10 @@ public struct NoticeCount: Codable {
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        let transformer = StringIntTransformer()
 
-        self.push = try container.decode(.push, transformer: transformer)
-        self.pm = try container.decode(.pm, transformer: transformer)
-        self.prompt = try container.decode(.prompt, transformer: transformer)
-        self.myPost = try container.decode(.myPost, transformer: transformer)
+        self.push = container.s1FlexInt(.push)
+        self.pm = container.s1FlexInt(.pm)
+        self.prompt = container.s1FlexInt(.prompt)
+        self.myPost = container.s1FlexInt(.myPost)
     }
 }

@@ -18,6 +18,7 @@ enum InAppWebAuthMode {
 
 final class WAFChallengeCoordinator {
     static let shared = WAFChallengeCoordinator()
+    static let verificationDidPassNotification = Notification.Name("Stage1stWAFVerificationDidPassNotification")
 
     private(set) var isPresenting = false
     private var pendingCompletions: [(Bool) -> Void] = []
@@ -122,6 +123,9 @@ final class WAFChallengeCoordinator {
         isPresenting = false
         for callback in callbacks {
             callback(passed)
+        }
+        if passed {
+            NotificationCenter.default.post(name: Self.verificationDidPassNotification, object: nil)
         }
     }
 
@@ -290,7 +294,7 @@ final class WAFChallengeViewController: UIViewController {
         let colorManager = AppEnvironment.current.colorManager
         let isDark = colorManager.isDarkTheme()
 
-        view.backgroundColor = colorManager.colorForKey("default.background.light")
+        view.backgroundColor = isDark ? UIColor.black : UIColor.systemBackground
         bannerView.backgroundColor = colorManager.colorForKey("appearance.navigationbar.bartint")
         bannerLabel.textColor = colorManager.colorForKey("appearance.navigationbar.title")
         progressView.tintColor = colorManager.colorForKey("default.text.tint")
@@ -409,12 +413,14 @@ final class WAFChallengeViewController: UIViewController {
     }
 
     private static func refreshUsernameAfterWebLogin() {
-        let fid = AppEnvironment.current.settings.forumOrderV2.value.first ?? 75
-        S1LogInfo("[WebLogin] Refreshing logged-in username via fid=\(fid)")
-        AppEnvironment.current.apiService.topics(in: fid, page: 1) { result in
+        S1LogInfo("[WebLogin] Refreshing logged-in user via module=forumindex")
+        AppEnvironment.current.apiService.fetchCurrentSessionUser { result in
             switch result {
-            case let .success(parsed):
-                if let username = parsed.username, !username.isEmpty {
+            case let .success(info):
+                if let formhash = info.formhash, !formhash.isEmpty {
+                    AppEnvironment.current.dataCenter.formhash.send(formhash)
+                }
+                if let username = info.username, !username.isEmpty {
                     AppEnvironment.current.settings.currentUsername.value = username
                     NotificationCenter.default.post(name: DiscuzClient.loginStatusDidChangeNotification, object: nil)
                     DispatchQueue.main.async {

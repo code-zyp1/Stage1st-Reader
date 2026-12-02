@@ -32,10 +32,12 @@ public struct NoticeList: Codable {
         let container = try decoder.container(keyedBy: FirstLevelCodingKeys.self)
         let variablesContainer = try container.nestedContainer(keyedBy: SecondLevelCodingKeys.self, forKey: .info)
         
-        if (try? variablesContainer.decode([String].self, forKey: .list)) != nil {
+        if let noticeArray = try? variablesContainer.decode([Notice].self, forKey: .list) {
+            self.list = noticeArray
+        } else if (try? variablesContainer.decode([String].self, forKey: .list)) != nil {
             self.list = []
         } else {
-            self.list = try variablesContainer.decode([String: Notice].self, forKey: .list).values.map { $0 }
+            self.list = (try? variablesContainer.decode([String: Notice].self, forKey: .list).values.map { $0 }) ?? []
         }
     }
 }

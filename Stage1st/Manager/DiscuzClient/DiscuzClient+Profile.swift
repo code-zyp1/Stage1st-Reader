@@ -22,7 +22,6 @@ public extension DiscuzClient {
                 "module": "profile",
                 "version": 1,
                 "uid": userID,
-                "mobile": "no",
             ]
         )
 
@@ -51,10 +50,10 @@ public extension DiscuzClient {
             baseURL() + "/api/mobile/index.php",
             parameters: [
                 "module": "mynotelist",
-                "version": 2,
+                "version": 3,
                 "view": "mypost",
+                "type": "post",
                 "page": page,
-                "mobile": "no",
             ]
         )
 

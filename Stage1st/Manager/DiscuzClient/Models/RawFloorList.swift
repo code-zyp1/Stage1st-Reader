@@ -14,7 +14,7 @@ public struct RawFloorList: Decodable {
         public let memberUsername: String?
         public let memberAvatar: URL?
         public let formhash: String?
-        public let notice: NoticeCount
+        public let notice: NoticeCount?
         public struct Thread: Decodable {
             public let tid: String
             public let fid: String
@@ -35,8 +35,20 @@ public struct RawFloorList: Decodable {
                 case lastpost
                 case replies
             }
+
+            public init(from decoder: Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.tid = container.s1FlexString(.tid)
+                self.fid = container.s1FlexString(.fid)
+                self.subject = container.s1FlexStringOptional(.subject)
+                self.authorid = container.s1FlexString(.authorid)
+                self.views = container.s1FlexString(.views, default: "0")
+                self.author = container.s1FlexString(.author)
+                self.lastpost = container.s1FlexString(.lastpost)
+                self.replies = container.s1FlexString(.replies, default: "0")
+            }
         }
-        public let thread: Thread
+        public let thread: Thread?
         public struct Post: Decodable {
             public let pid: String
             public let tid: String
@@ -53,7 +65,8 @@ public struct RawFloorList: Decodable {
             public let groupid: String?
             public let memberstatus: String?
             public let number: String?
-            public let dbdateline: String
+            public let position: String?
+            public let dbdateline: String?
             public struct Attachment: Decodable {
                 public let aid: String?
                 public let tid: String?
@@ -80,11 +93,76 @@ public struct RawFloorList: Decodable {
                 public let url: URL?
                 public let dbdateline: String?
                 public let downloads: String?
+
+                private enum CodingKeys: String, CodingKey {
+                    case aid, tid, pid, uid, dateline, filename, filesize, attachment, remote
+                    case description, readperm, price, isimage, width, thumb, picid, ext
+                    case imgalt, attachicon, attachsize, attachimg, payed, url, dbdateline, downloads
+                }
+
+                public init(from decoder: Decoder) throws {
+                    let container = try decoder.container(keyedBy: CodingKeys.self)
+                    self.aid = container.s1FlexStringOptional(.aid)
+                    self.tid = container.s1FlexStringOptional(.tid)
+                    self.pid = container.s1FlexStringOptional(.pid)
+                    self.uid = container.s1FlexStringOptional(.uid)
+                    self.dateline = container.s1FlexStringOptional(.dateline)
+                    self.filename = container.s1FlexStringOptional(.filename)
+                    self.filesize = container.s1FlexStringOptional(.filesize)
+                    self.attachment = container.s1FlexStringOptional(.attachment)
+                    self.remote = container.s1FlexStringOptional(.remote)
+                    self.description = container.s1FlexStringOptional(.description)
+                    self.readperm = container.s1FlexStringOptional(.readperm)
+                    self.price = container.s1FlexStringOptional(.price)
+                    self.isimage = container.s1FlexStringOptional(.isimage)
+                    self.width = container.s1FlexStringOptional(.width)
+                    self.thumb = container.s1FlexStringOptional(.thumb)
+                    self.picid = container.s1FlexStringOptional(.picid)
+                    self.ext = container.s1FlexStringOptional(.ext)
+                    self.imgalt = container.s1FlexStringOptional(.imgalt)
+                    self.attachicon = container.s1FlexStringOptional(.attachicon)
+                    self.attachsize = container.s1FlexStringOptional(.attachsize)
+                    self.attachimg = container.s1FlexStringOptional(.attachimg)
+                    self.payed = container.s1FlexStringOptional(.payed)
+                    self.url = container.s1FlexURL(.url)
+                    self.dbdateline = container.s1FlexStringOptional(.dbdateline)
+                    self.downloads = container.s1FlexStringOptional(.downloads)
+                }
             }
             public let attachments: [String: Attachment]?
             public let imageList: [String]?
+
+            private enum CodingKeys: String, CodingKey {
+                case pid, tid, first, author, authorid, dateline, message, anonymous
+                case attachment, status, username, adminid, groupid, memberstatus
+                case number, position, dbdateline, attachments
+                case imageList = "imagelist"
+            }
+
+            public init(from decoder: Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.pid = container.s1FlexString(.pid)
+                self.tid = container.s1FlexString(.tid)
+                self.first = container.s1FlexString(.first, default: "0")
+                self.author = container.s1FlexString(.author)
+                self.authorid = container.s1FlexString(.authorid, default: "0")
+                self.dateline = container.s1FlexStringOptional(.dateline)
+                self.message = container.s1FlexStringOptional(.message)
+                self.anonymous = container.s1FlexStringOptional(.anonymous)
+                self.attachment = container.s1FlexStringOptional(.attachment)
+                self.status = container.s1FlexStringOptional(.status)
+                self.username = container.s1FlexStringOptional(.username)
+                self.adminid = container.s1FlexStringOptional(.adminid)
+                self.groupid = container.s1FlexStringOptional(.groupid)
+                self.memberstatus = container.s1FlexStringOptional(.memberstatus)
+                self.number = container.s1FlexStringOptional(.number)
+                self.position = container.s1FlexStringOptional(.position)
+                self.dbdateline = container.s1FlexStringOptional(.dbdateline)
+                self.attachments = try? container.decode([String: Attachment].self, forKey: .attachments)
+                self.imageList = try? container.decode([String].self, forKey: .imageList)
+            }
         }
-        public let postList: [Post]
+        public let postList: [Post]?
 
         private enum CodingKeys: String, CodingKey {
             case memberUid = "member_uid"
@@ -94,6 +172,17 @@ public struct RawFloorList: Decodable {
             case notice
             case thread
             case postList = "postlist"
+        }
+
+        public init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            self.memberUid = container.s1FlexStringOptional(.memberUid)
+            self.memberUsername = container.s1FlexStringOptional(.memberUsername)
+            self.memberAvatar = container.s1FlexURL(.memberAvatar)
+            self.formhash = container.s1FlexStringOptional(.formhash)
+            self.notice = try? container.decode(NoticeCount.self, forKey: .notice)
+            self.thread = try? container.decode(Thread.self, forKey: .thread)
+            self.postList = try? container.decode([Post].self, forKey: .postList)
         }
     }
     public let variables: Variables?

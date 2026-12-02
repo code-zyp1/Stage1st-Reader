@@ -36,16 +36,16 @@ extension S1Topic {
         }
 
         self.authorUserName = rawTopic.author
-        self.lastReplyDate = Date(timeIntervalSince1970: TimeInterval(Int(rawTopic.dblastpost) ?? 0))
+        self.lastReplyDate = DiscuzDateParser.parse(timestamp: rawTopic.dblastpost, formatted: rawTopic.lastpost)
+            ?? Date(timeIntervalSince1970: 0)
     }
 
     convenience init?(rawFloorList: RawFloorList) {
 
-        guard let rawVariables = rawFloorList.variables else {
+        guard let rawVariables = rawFloorList.variables,
+              let rawTopic = rawVariables.thread else {
             return nil
         }
-
-        let rawTopic = rawVariables.thread
 
         guard let topicID = Int(rawTopic.tid) else {
             return nil

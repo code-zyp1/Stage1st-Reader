@@ -38,8 +38,9 @@ extension Floor {
 
         self.id = id
         self.author = User(id: authorID, name: rawPost.author)
-        self.indexMark = rawPost.number
-        self.creationDate = Date(timeIntervalSince1970: TimeInterval(rawPost.dbdateline) ?? 0)
+        self.indexMark = rawPost.number ?? rawPost.position
+        self.creationDate = DiscuzDateParser.parse(timestamp: rawPost.dbdateline, formatted: rawPost.dateline)
+            ?? Date(timeIntervalSince1970: 0)
         self.content = rawPost.message ?? ""
         self.attachments = (rawPost.attachments ?? [:]).compactMapValues({ (attachment) in
             guard let attachmentInfo = attachment.attachment else { return nil }

@@ -146,6 +146,20 @@ final class TopicListViewController: UIViewController {
             object: nil
         )
 
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(reloadAfterAuthOrVerification),
+            name: WAFChallengeCoordinator.verificationDidPassNotification,
+            object: nil
+        )
+
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(reloadAfterAuthOrVerification),
+            name: DiscuzClient.loginStatusDidChangeNotification,
+            object: nil
+        )
+
         bindViewModel()
     }
 
@@ -538,6 +552,17 @@ extension TopicListViewController {
 
     @objc func cloudKitStateChanged() {
         updateArchiveIcon()
+    }
+
+    @objc func reloadAfterAuthOrVerification() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            if case let .error(target: .forum(key), message: _) = self.viewModel.model.value.state {
+                self.viewModel.tabBarTapped(key: key)
+            } else if case let .forum(forum) = self.viewModel.model.value.target, forum.topics.isEmpty {
+                self.viewModel.pullToRefreshTriggered()
+            }
+        }
     }
 
     override func didReceivePaletteChangeNotification(_ notification: Notification?) {

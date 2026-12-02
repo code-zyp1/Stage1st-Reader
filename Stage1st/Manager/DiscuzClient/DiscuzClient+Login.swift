@@ -31,7 +31,6 @@ public extension DiscuzClient {
             parameters: [
                 "module": "secure",
                 "version": 1,
-                "mobile": "no",
                 "type": "login",
             ]
         )
@@ -82,7 +81,6 @@ public extension DiscuzClient {
             "loginsubmit": "yes",
             "loginfield": "auto",
             "cookietime": 2_592_000,
-            "mobile": "no",
         ]
 
         if case let .secure(hash, code) = authMode {
@@ -138,7 +136,6 @@ public extension DiscuzClient {
         let parameters: Parameters = [
             "module": "seccode",
             "version": 1,
-            "mobile": "no",
             "sechash": sechash
         ]
         return validatedRequest(baseURL() + "/api/mobile/index.php", parameters: parameters).responseData { response in
