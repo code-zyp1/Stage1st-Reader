@@ -250,8 +250,7 @@ final class AdvancedSettingsViewController: QuickTableViewController {
     }
 
     private func openLogViewer() {
-        let logViewController = InMemoryLogViewController()
-        navigationController?.pushViewController(logViewController, animated: true)
+        navigationController?.pushViewController(DebugLogViewController(), animated: true)
     }
 
     private func resetDefaultSettings(_: Row) {

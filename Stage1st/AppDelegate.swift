@@ -340,8 +340,6 @@ private extension AppDelegate {
             DDLog.add(sentryLogger)
         }
 
-        #if DEBUG
-
         func setupOSLogger() {
             let osLoggerFormatter = DDMultiFormatter()
             osLoggerFormatter.add(queueFormatter)
@@ -352,22 +350,22 @@ private extension AppDelegate {
             DDLog.add(osLogger)
         }
 
-        setupOSLogger()
-        #endif
-
-        func setupInMemoryLogger() {
-            let inMemoryLogFormatter = DDMultiFormatter()
-            inMemoryLogFormatter.add(fileLogFormatter)
-            inMemoryLogFormatter.add(queueFormatter)
-            inMemoryLogFormatter.add(errorLevelFormatter)
-            inMemoryLogFormatter.add(dateLogFormatter)
+        func setupInMemoryAndFileLogger() {
+            let logFormatter = DDMultiFormatter()
+            logFormatter.add(fileLogFormatter)
+            logFormatter.add(queueFormatter)
+            logFormatter.add(errorLevelFormatter)
+            logFormatter.add(dateLogFormatter)
 
             let inMemoryLogger = InMemoryLogger.shared
-            inMemoryLogger.logFormatter = inMemoryLogFormatter
+            inMemoryLogger.logFormatter = logFormatter
             DDLog.add(inMemoryLogger)
+
+            AppLogArchive.shared.install(formatter: logFormatter)
         }
 
-        setupInMemoryLogger()
+        setupOSLogger()
+        setupInMemoryAndFileLogger()
         setupSentryLogger()
     }
 

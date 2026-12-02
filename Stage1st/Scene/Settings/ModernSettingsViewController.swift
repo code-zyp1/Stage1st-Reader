@@ -610,7 +610,7 @@ extension ModernSettingsViewController {
         case (1, 2):
             clearForumCookies()
         case (1, 3):
-            navigationController?.pushViewController(InMemoryLogViewController(), animated: true)
+            navigationController?.pushViewController(DebugLogViewController(), animated: true)
         case (2, 0):
             navigationController?.pushViewController(ReorderForumViewController(), animated: true)
         case (2, 1):

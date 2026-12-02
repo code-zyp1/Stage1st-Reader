@@ -59,6 +59,29 @@ enum NetworkSessionPolicy {
         return authSuffixes.contains { name.hasSuffix($0) }
     }
 
+    static func isWAFCookie(_ cookie: HTTPCookie) -> Bool {
+        let name = cookie.name.lowercased()
+        return name == "acw_tc"
+            || name == "cdn_sec_tc"
+            || name.hasPrefix("acw_sc")
+            || name.hasPrefix("cf_clearance")
+            || name.hasPrefix("__cf_bm")
+    }
+
+    static func extractClearanceToken(from cookies: [HTTPCookie]) -> String {
+        var v2Token = ""
+        for cookie in cookies where cookieMatchesCurrentForum(cookie) {
+            let name = cookie.name.lowercased()
+            if name == "acw_sc__v3", !cookie.value.isEmpty {
+                return "v3:\(cookie.value)"
+            }
+            if name == "acw_sc__v2", !cookie.value.isEmpty {
+                v2Token = "v2:\(cookie.value)"
+            }
+        }
+        return v2Token
+    }
+
     static func currentBaseHost() -> String? {
         return URL(string: AppEnvironment.current.serverAddress.main)?.host
     }
@@ -203,6 +226,35 @@ final class CookieSyncManager {
         }
     }
 
+    /// Clear only stale WAF challenge cookies while preserving the user's Discuz login session.
+    func clearWAFCookiesOnly(for baseURLString: String? = nil, completion: (() -> Void)? = nil) {
+        let storage = AppEnvironment.current.cookieStorage
+        for cookie in storage.cookies ?? []
+            where NetworkSessionPolicy.cookieMatchesCurrentForum(cookie, baseURLString: baseURLString)
+                && NetworkSessionPolicy.isWAFCookie(cookie) {
+            storage.deleteCookie(cookie)
+        }
+
+        DispatchQueue.main.async {
+            let cookieStore = WKWebsiteDataStore.default().httpCookieStore
+            cookieStore.getAllCookies { cookies in
+                let group = DispatchGroup()
+                for cookie in cookies
+                    where NetworkSessionPolicy.cookieMatchesCurrentForum(cookie, baseURLString: baseURLString)
+                        && NetworkSessionPolicy.isWAFCookie(cookie) {
+                    group.enter()
+                    cookieStore.delete(cookie) {
+                        group.leave()
+                    }
+                }
+                group.notify(queue: .main) {
+                    S1LogDebug("[CookieSync] Cleared stale WAF cookies while keeping auth cookies")
+                    completion?()
+                }
+            }
+        }
+    }
+
     /// Clear all forum cookies in both HTTPCookieStorage and WKWebsiteDataStore.
     func clearForumCookies(for baseURLString: String? = nil, completion: (() -> Void)? = nil) {
         let storage = AppEnvironment.current.cookieStorage
@@ -259,6 +311,11 @@ enum WAFDetector {
         let statusCode = response?.statusCode ?? 0
         let mimeType = (response?.mimeType ?? "").lowercased()
         let isMobileAPI = requestURL?.path.contains("/api/mobile/") == true
+
+        if let tengineError = response?.value(forHTTPHeaderField: "X-Tengine-Error")?.lowercased(),
+           tengineError.contains("http_security_level") {
+            return true
+        }
 
         let bodyPreview: String
         if let data = data, !data.isEmpty {

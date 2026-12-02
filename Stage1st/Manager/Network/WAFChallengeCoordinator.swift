@@ -152,6 +152,7 @@ final class WAFChallengeViewController: UIViewController {
     private let onComplete: (Bool) -> Void
     private var didFinishCallback = false
     private var hasNotifiedPass = false
+    private var initialClearanceToken: String = ""
 
     private let bannerView = UIView()
     private let bannerLabel = UILabel()
@@ -311,13 +312,24 @@ final class WAFChallengeViewController: UIViewController {
         switch mode {
         case let .wafVerification(targetURL, alreadyLoaded):
             if alreadyLoaded, webView.url != nil {
+                WKWebsiteDataStore.default().httpCookieStore.getAllCookies { [weak self] cookies in
+                    self?.initialClearanceToken = NetworkSessionPolicy.extractClearanceToken(from: cookies)
+                    S1LogInfo("[WAF] Presenting already-loaded challenge; initialClearance=\(self?.initialClearanceToken ?? "")")
+                }
                 return
             }
-            webView.load(URLRequest(url: targetURL))
+            // Clear stale WAF cookies (keeping login session intact) so ESA renders a clean fresh challenge.
+            CookieSyncManager.shared.clearWAFCookiesOnly { [weak self] in
+                guard let self = self else { return }
+                self.initialClearanceToken = ""
+                S1LogInfo("[WAF] Loading fresh verification URL: \(targetURL.absoluteString)")
+                self.webView.load(URLRequest(url: targetURL))
+            }
         case .webLogin:
             let base = AppEnvironment.current.serverAddress.main
             let url = URL(string: base + "/member.php?mod=logging&action=login&mobile=2")
                 ?? URL(string: base + "/forum.php")!
+            S1LogInfo("[WAF] Loading web login URL: \(url.absoluteString)")
             webView.load(URLRequest(url: url))
         }
     }
@@ -473,45 +485,56 @@ extension WAFChallengeViewController: WKNavigationDelegate, WKUIDelegate, UIAdap
         }
     }
 
-    /// For lightweight static image verification (184.png), the image ONLY renders once ESA actually lets it through.
+    /// Checks both a fresh acw_sc__v3 / acw_sc__v2 clearance token and the lightweight static image render.
     private func inspectWAFImagePassed() {
-        let js = """
-        (function() {
-            var imgs = document.images;
-            var imgLoaded = (imgs && imgs.length === 1 && imgs[0].complete && imgs[0].naturalWidth > 0);
-            var html = (document.documentElement && document.documentElement.innerHTML) ? document.documentElement.innerHTML.slice(0, 3000) : '';
-            return JSON.stringify({ imgLoaded: imgLoaded, html: html });
-        })()
-        """
-        webView.evaluateJavaScript(js) { [weak self] result, _ in
-            guard let self = self,
-                  !self.didFinishCallback,
-                  let jsonString = result as? String,
-                  let data = jsonString.data(using: .utf8),
-                  let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                return
-            }
-            let imgLoaded = (dict["imgLoaded"] as? Bool) ?? false
-            let html = ((dict["html"] as? String) ?? "").lowercased()
-            let stillBlocked = html.contains("_waf_is_mobile")
-                || html.contains("window._waf_")
-                || html.contains("acw_sc")
-                || html.contains("en_tip")
-                || html.contains("cn_tip")
-                || html.contains("滑动验证")
-                || html.contains("人机验证")
-                || html.contains("安全验证")
+        WKWebsiteDataStore.default().httpCookieStore.getAllCookies { [weak self] cookies in
+            guard let self = self, !self.didFinishCallback else { return }
+            let newClearance = NetworkSessionPolicy.extractClearanceToken(from: cookies)
+            let hasFreshClearance = !newClearance.isEmpty && newClearance != self.initialClearanceToken
 
-            if imgLoaded && !stillBlocked {
-                self.hasNotifiedPass = true
-                let generator = UINotificationFeedbackGenerator()
-                generator.notificationOccurred(.success)
-                UIView.animate(withDuration: 0.2) {
-                    self.bannerLabel.text = "✓ 验证已通过！正在返回刷新…"
-                    self.bannerView.backgroundColor = UIColor.systemGreen.withAlphaComponent(0.22)
-                }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in
-                    self?.finish(passed: true, syncCookies: true, dismissSelf: true)
+            DispatchQueue.main.async {
+                let js = """
+                (function() {
+                    var imgs = document.images;
+                    var imgLoaded = (imgs && imgs.length === 1 && imgs[0].complete && imgs[0].naturalWidth > 0);
+                    var html = (document.documentElement && document.documentElement.innerHTML) ? document.documentElement.innerHTML.slice(0, 3000) : '';
+                    return JSON.stringify({ imgLoaded: imgLoaded, html: html });
+                })()
+                """
+                self.webView.evaluateJavaScript(js) { [weak self] result, _ in
+                    guard let self = self, !self.didFinishCallback else { return }
+                    var imgLoaded = false
+                    var html = ""
+                    if let jsonString = result as? String,
+                       let data = jsonString.data(using: .utf8),
+                       let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                        imgLoaded = (dict["imgLoaded"] as? Bool) ?? false
+                        html = ((dict["html"] as? String) ?? "").lowercased()
+                    }
+                    let stillBlocked = html.contains("_waf_is_mobile")
+                        || html.contains("window._waf_")
+                        || html.contains("acw_sc")
+                        || html.contains("en_tip")
+                        || html.contains("cn_tip")
+                        || html.contains("滑动验证")
+                        || html.contains("人机验证")
+                        || html.contains("安全验证")
+
+                    S1LogDebug("[WAF] Inspect pass: freshClearance=\(hasFreshClearance) token=\(newClearance.prefix(16)) imgLoaded=\(imgLoaded) stillBlocked=\(stillBlocked)")
+
+                    if (hasFreshClearance || imgLoaded) && !stillBlocked {
+                        self.hasNotifiedPass = true
+                        self.initialClearanceToken = newClearance
+                        let generator = UINotificationFeedbackGenerator()
+                        generator.notificationOccurred(.success)
+                        UIView.animate(withDuration: 0.2) {
+                            self.bannerLabel.text = "✓ 验证已通过！正在返回刷新…"
+                            self.bannerView.backgroundColor = UIColor.systemGreen.withAlphaComponent(0.22)
+                        }
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in
+                            self?.finish(passed: true, syncCookies: true, dismissSelf: true)
+                        }
+                    }
                 }
             }
         }

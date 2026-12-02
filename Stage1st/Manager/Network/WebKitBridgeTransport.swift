@@ -32,6 +32,7 @@ public struct WebKitHTTPResponse {
     public let url: URL?
     public let statusCode: Int
     public let contentType: String
+    public let tengineError: String
     public let bodyText: String
 
     public var data: Data {
@@ -334,11 +335,15 @@ private extension WebKitBridgeTransport {
 
             switch result {
             case let .success(response):
+                var headerFields = ["Content-Type": response.contentType]
+                if !response.tengineError.isEmpty {
+                    headerFields["X-Tengine-Error"] = response.tengineError
+                }
                 let fakeHTTPResponse = HTTPURLResponse(
                     url: response.url ?? URL(string: urlString)!,
                     statusCode: response.statusCode,
                     httpVersion: "HTTP/1.1",
-                    headerFields: ["Content-Type": response.contentType]
+                    headerFields: headerFields
                 )
                 if WAFDetector.isWAFChallenge(requestURL: response.url ?? URL(string: urlString), response: fakeHTTPResponse, data: response.data) {
                     self.handleWAFResponse(
@@ -380,7 +385,7 @@ private extension WebKitBridgeTransport {
         backoffRound: Int,
         completion: @escaping (Result<WebKitHTTPResponse, Error>) -> Void
     ) {
-        S1LogWarn("[WebKitBridge] WAF hit url=\(urlString) status=\(response.statusCode) ct=\(response.contentType) prompted=\(didPromptWAF) backoff=\(backoffRound) preview=\(response.bodyText.prefix(100))")
+        S1LogWarn("[WebKitBridge] WAF hit url=\(urlString) status=\(response.statusCode) xTengine=\(response.tengineError) ct=\(response.contentType) prompted=\(didPromptWAF) backoff=\(backoffRound) preview=\(response.bodyText.prefix(100))")
 
         if didPromptWAF || WAFChallengeCoordinator.shared.isWithinPostPassGracePeriod {
             if backoffRound < postVerifyBackoffDelays.count {
@@ -465,6 +470,7 @@ private extension WebKitBridgeTransport {
                             id: req.id,
                             status: resp.status,
                             contentType: resp.headers.get('content-type') || '',
+                            tengineError: resp.headers.get('x-tengine-error') || '',
                             url: resp.url || req.url,
                             body: text
                         });
@@ -499,6 +505,7 @@ extension WebKitBridgeTransport: WKScriptMessageHandler {
 
         let status = dict["status"] as? Int ?? 0
         let contentType = dict["contentType"] as? String ?? ""
+        let tengineError = dict["tengineError"] as? String ?? ""
         let responseURLString = dict["url"] as? String
         let body = dict["body"] as? String ?? ""
 
@@ -506,6 +513,7 @@ extension WebKitBridgeTransport: WKScriptMessageHandler {
             url: responseURLString.flatMap { URL(string: $0) },
             statusCode: status,
             contentType: contentType,
+            tengineError: tengineError,
             bodyText: body
         )))
     }

@@ -51,6 +51,15 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-${{ runner.arch }}-pods-
 
+      - name: Cache Xcode DerivedData
+        uses: actions/cache@v4
+        with:
+          path: build
+          key: ${{ runner.os }}-${{ runner.arch }}-derived-${{ hashFiles('Podfile.lock', 'Stage1st.xcodeproj/project.pbxproj') }}-${{ github.sha }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-derived-${{ hashFiles('Podfile.lock', 'Stage1st.xcodeproj/project.pbxproj') }}-
+            ${{ runner.os }}-${{ runner.arch }}-derived-
+
       - name: Install CocoaPods dependencies
         run: |
           pod install --repo-update
