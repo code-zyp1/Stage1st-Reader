@@ -80,7 +80,7 @@ class Stage1stSettings: DefaultsBasedSettings {
         super.init(defaults: defaults)
 
         bind(property: forumOrderV2, to: .forumOrderV2, defaultValue: [
-            75, 6, 4, 51, 48, 50, 31, 77
+            157, 6, 4, 51, 48, 50, 31, 77
         ])
         bind(property: forumBundle, to: .forumBundle, defaultValue: """
         {
@@ -140,7 +140,7 @@ class Stage1stSettings: DefaultsBasedSettings {
             },
             {
               "id": 75,
-              "name": "归墟"
+              "name": "卓明谷（旧）"
             },
             {
               "id": 76,
@@ -229,12 +229,16 @@ class Stage1stSettings: DefaultsBasedSettings {
             {
               "id": 156,
               "name": "二游格斗"
+            },
+            {
+              "id": 157,
+              "name": "归墟"
             }
           ]
         }
         """.data(using: .utf8) ?? Data())
 
-        // Migrate persisted forum bundle name for fid 75 ("卓明谷" -> "归墟") so existing installs update immediately.
+        // Migrate persisted forum bundle & order from legacy fid 75 to active fid 157 ("归墟").
         migrateLegacyForumNamesIfNeeded()
 
         // Login
@@ -324,17 +328,41 @@ class Stage1stSettings: DefaultsBasedSettings {
             S1LogDebug("Settings: postPerPage -> \(String(describing: value))")
         }.store(in: &bag)
     }
+}
 
-    private func migrateLegacyForumNamesIfNeeded() {
+private extension Stage1stSettings {
+    func migrateLegacyForumNamesIfNeeded() {
         let data = forumBundle.value
-        guard var jsonString = String(data: data, encoding: .utf8),
-              jsonString.contains("卓明谷") else {
-            return
+        if let bundle = try? JSONDecoder().decode(ForumBundle.self, from: data) {
+            var forums = bundle.forums
+            var bundleChanged = false
+
+            if let idx75 = forums.firstIndex(where: { $0.id == 75 }), forums[idx75].name != "卓明谷（旧）" {
+                forums[idx75] = ForumInfo(id: 75, name: "卓明谷（旧）")
+                bundleChanged = true
+            }
+
+            if let idx157 = forums.firstIndex(where: { $0.id == 157 }) {
+                if forums[idx157].name != "归墟" {
+                    forums[idx157] = ForumInfo(id: 157, name: "归墟")
+                    bundleChanged = true
+                }
+            } else {
+                forums.append(ForumInfo(id: 157, name: "归墟"))
+                bundleChanged = true
+            }
+
+            if bundleChanged, let updated = try? JSONEncoder().encode(ForumBundle(date: bundle.date, forums: forums)) {
+                forumBundle.value = updated
+                S1LogInfo("[Settings] Migrated forumBundle: added/updated fid 157 (归墟)")
+            }
         }
-        jsonString = jsonString.replacingOccurrences(of: "\"卓明谷\"", with: "\"归墟\"")
-        if let updated = jsonString.data(using: .utf8) {
-            forumBundle.value = updated
-            S1LogInfo("[Settings] Migrated forum fid 75 name from 卓明谷 to 归墟")
+
+        let currentOrder = forumOrderV2.value
+        if currentOrder.contains(75) && !currentOrder.contains(157) {
+            let migratedOrder = currentOrder.map { $0 == 75 ? 157 : $0 }
+            forumOrderV2.value = migratedOrder
+            S1LogInfo("[Settings] Migrated forumOrderV2: replaced legacy fid 75 with fid 157 (归墟)")
         }
     }
 }
