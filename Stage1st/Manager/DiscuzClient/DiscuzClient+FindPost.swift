@@ -6,7 +6,7 @@
 //  Copyright © 2022 Renaissance. All rights reserved.
 //
 
-import Alamofire
+import Foundation
 
 public extension DiscuzClient {
 
@@ -14,32 +14,65 @@ public extension DiscuzClient {
     func findPost(
         with referenceURLString: String,
         completion: @escaping (Result<S1Topic, Error>) -> Void
-    ) -> Alamofire.Request {
-
-        guard let url = URL(string: referenceURLString) else {
-            defer { completion(.failure("Failed to generate url with urlString: \(referenceURLString)")) }
-            return session.request(FailureURL("Failed to generate url with baseURL: \(baseURL) path: \(referenceURLString)"))
-                .response(completionHandler: { (response) in })
+    ) -> CancellableRequest {
+        let normalizedURLString: String
+        if referenceURLString.hasPrefix("http://") || referenceURLString.hasPrefix("https://") {
+            normalizedURLString = referenceURLString
+        } else {
+            let trimmed = referenceURLString.hasPrefix("/") ? String(referenceURLString.dropFirst()) : referenceURLString
+            normalizedURLString = baseURL() + "/" + trimmed
         }
 
-        return session
-            .request(url, method: .get)
-            .redirect(using: .doNotFollow)
-            .response(completionHandler: { (response) in
-                guard let response = response.response else {
-                    completion(.failure("Failed to get response from requesting URL: \(url) Error: \(String(describing: response.error))"))
+        let originalQueries = Parser.extractQuerys(from: normalizedURLString)
+        let originalPID = originalQueries["pid"]
+        let originalTIDString = originalQueries["ptid"] ?? originalQueries["tid"]
+
+        return WebKitBridgeTransport.shared.fetchText(urlString: normalizedURLString) { result in
+            switch result {
+            case let .success(response):
+                let finalURLString = response.url?.absoluteString ?? normalizedURLString
+                S1LogDebug("[FindPost] Resolved \(normalizedURLString) -> \(finalURLString)")
+
+                if let topic = Parser.extractTopic(from: finalURLString) {
+                    if topic.locateFloorIDTag == nil, let pid = originalPID, !pid.isEmpty {
+                        topic.locateFloorIDTag = "pid\(pid)"
+                    }
+                    if topic.lastViewedPage == nil {
+                        topic.lastViewedPage = 1
+                    }
+                    completion(.success(topic))
                     return
                 }
-                guard let location = response.allHeaderFields["Location"] as? String else {
-                    completion(.failure("Failed to get Location from response header for requesting URL: \(url)"))
+
+                // Fallback: extract canonical thread URL from redirected HTML if present.
+                if let canonicalURL = S1Global.regexExtract(
+                    from: response.bodyText,
+                    withPattern: #"thread-([0-9]+)-([0-9]+)-[0-9]+\.html"#,
+                    andColums: [0]
+                )?.first, let topic = Parser.extractTopic(from: canonicalURL) {
+                    if topic.locateFloorIDTag == nil, let pid = originalPID, !pid.isEmpty {
+                        topic.locateFloorIDTag = "pid\(pid)"
+                    }
+                    completion(.success(topic))
                     return
                 }
-                guard let topic = Parser.extractTopic(from: location) else {
-                    completion(.failure("Failed to parse topic from absoluteString \(location)"))
+
+                if let tidStr = originalTIDString, let tid = Int(tidStr) {
+                    let fallbackTopic = S1Topic(topicID: NSNumber(value: tid))
+                    fallbackTopic.lastViewedPage = 1
+                    if let pid = originalPID, !pid.isEmpty {
+                        fallbackTopic.locateFloorIDTag = "pid\(pid)"
+                    }
+                    S1LogWarn("[FindPost] Redirect URL did not carry page; falling back to tid=\(tid)")
+                    completion(.success(fallbackTopic))
                     return
                 }
-                completion(.success(topic))
-            })
+
+                completion(.failure(DiscuzError.serverError(message: "无法解析目标帖子链接（\(finalURLString.prefix(80))）")))
+            case let .failure(error):
+                completion(.failure(error))
+            }
+        }
     }
 
     func findPost(urlString: String) async throws -> S1Topic {
@@ -52,7 +85,7 @@ public extension DiscuzClient {
     func findPost(
         withPath referencePath: String,
         completion: @escaping (Result<S1Topic, Error>) -> Void
-    ) -> Alamofire.Request {
-        return findPost(with: baseURL() + "/" + referencePath, completion: completion)
+    ) -> CancellableRequest {
+        return findPost(with: referencePath, completion: completion)
     }
 }

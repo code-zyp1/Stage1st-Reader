@@ -142,30 +142,76 @@ extension NoticeCell {
         let isNew: Bool
 
         init(notice: Notice) throws {
-            guard case .post = notice.type else {
-                AppEnvironment.current.eventTracker.logEvent("Unknown Reply Type", attributes: [
-                    "type": notice.type.rawValue,
-                    "rawData": try String(decoding: JSONEncoder().encode(notice), as: UTF8.self)
-                ])
-                throw "Unexpected notice type \(notice.type.rawValue)"
-            }
-            let document = try HTMLDocument(string: notice.note)
-            let result = document.xpath("//a")
+            var extractedLink: String?
+            var extractedTitle: String?
+            var extractedAuthor: String?
 
-            guard let targetMessage = result.dropFirst().first else {
-                throw "Failed to extract node."
+            if let document = try? HTMLDocument(string: notice.note) {
+                let links = Array(document.xpath("//a"))
+                if let firstLink = links.first,
+                   let firstHref = firstLink.attributes["href"],
+                   firstHref.contains("uid=") || firstHref.contains("space") {
+                    let name = firstLink.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !name.isEmpty {
+                        extractedAuthor = name
+                    }
+                }
+
+                // Prefer the thread/post link whose href points to findpost/viewthread/thread- and has a non-generic title.
+                let postLinks = links.filter { elem in
+                    guard let href = elem.attributes["href"] else { return false }
+                    return href.contains("findpost") || href.contains("viewthread") || href.contains("thread-")
+                }
+                if let preferred = postLinks.first(where: {
+                    let txt = $0.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                    return !txt.isEmpty && txt != "查看"
+                }) ?? postLinks.first ?? links.dropFirst().first {
+                    extractedLink = preferred.attributes["href"]?.aibo_stringByUnescapingFromHTML()
+                    let text = preferred.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !text.isEmpty && text != "查看" {
+                        extractedTitle = text
+                    }
+                }
             }
 
-            guard let link = targetMessage.attributes["href"] else {
+            if extractedLink == nil,
+               let tid = notice.notevar?.tid, !tid.isEmpty {
+                if let pid = notice.notevar?.pid, !pid.isEmpty {
+                    extractedLink = "forum.php?mod=redirect&goto=findpost&ptid=\(tid)&pid=\(pid)"
+                } else {
+                    extractedLink = "forum.php?mod=viewthread&tid=\(tid)"
+                }
+            }
+
+            if extractedTitle == nil {
+                if let subject = notice.notevar?.subject?.aibo_stringByUnescapingFromHTML(), !subject.isEmpty {
+                    extractedTitle = subject
+                } else {
+                    let plain = WAFDetector.plainTextSummary(from: notice.note, maxLength: 120)
+                    if !plain.isEmpty {
+                        extractedTitle = plain
+                    }
+                }
+            }
+
+            guard let link = extractedLink, !link.isEmpty else {
+                S1LogWarn("[Notices] Skipping notice without extractable link: type=\(notice.type.rawValue) note=\(notice.note.prefix(120))")
                 throw "Failed to extract link."
             }
 
-            let message = targetMessage.stringValue
+            let authorName: String
+            if let noticeAuthor = notice.author?.trimmingCharacters(in: .whitespacesAndNewlines), !noticeAuthor.isEmpty {
+                authorName = noticeAuthor
+            } else if let htmlAuthor = extractedAuthor, !htmlAuthor.isEmpty {
+                authorName = htmlAuthor
+            } else {
+                authorName = "论坛提醒"
+            }
 
-            self.title = message
-            self.path = link.aibo_stringByUnescapingFromHTML()
+            self.title = (extractedTitle ?? "查看回复").aibo_stringByUnescapingFromHTML()
+            self.path = link
             self.date = notice.dateline
-            self.user = User(id: notice.authorid, name: notice.author ?? "")
+            self.user = User(id: notice.authorid, name: authorName)
             self.isNew = notice.new
         }
         

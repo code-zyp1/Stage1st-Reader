@@ -60,15 +60,30 @@ public extension DiscuzClient {
         return WebKitBridgeTransport.shared.fetchText(urlString: urlString) { result in
             switch result {
             case let .success(response):
-                if let rawNoticeList = try? JSONDecoder().decode(RawNoticeList.self, from: response.data) {
-                    completion(.success(NoticeList(from: rawNoticeList)))
-                } else {
-                    do {
-                        let noticeList = try JSONDecoder().decode(NoticeList.self, from: response.data)
-                        completion(.success(noticeList))
-                    } catch {
-                        completion(.failure(error))
+                do {
+                    let noticeList = try JSONDecoder().decode(NoticeList.self, from: response.data)
+                    if let err = noticeList.serverError, !err.isEmpty {
+                        S1LogWarn("[Notices] Server error: \(err)")
+                        completion(.failure(DiscuzError.serverError(message: err)))
+                        return
                     }
+                    if let msg = noticeList.serverMessage, !msg.isEmpty, noticeList.list.isEmpty {
+                        S1LogWarn("[Notices] Server message: \(msg)")
+                        completion(.failure(DiscuzError.serverError(message: msg)))
+                        return
+                    }
+                    if let username = noticeList.memberUsername, !username.isEmpty,
+                       AppEnvironment.current.settings.currentUsername.value != username {
+                        AppEnvironment.current.settings.currentUsername.value = username
+                    }
+                    S1LogInfo("[Notices] Decoded \(noticeList.list.count) notices (page=\(page))")
+                    if noticeList.list.isEmpty {
+                        S1LogDebug("[Notices] Empty list body prefix: \(response.bodyText.prefix(300))")
+                    }
+                    completion(.success(noticeList))
+                } catch {
+                    S1LogWarn("[Notices] Decode failed: \(error), body prefix: \(response.bodyText.prefix(300))")
+                    completion(.failure(error))
                 }
             case let .failure(error):
                 completion(.failure(error))

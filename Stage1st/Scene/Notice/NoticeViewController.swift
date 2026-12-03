@@ -34,6 +34,7 @@ class NoticeViewController: UIViewController {
     private let emptyView = EmptyView()
     private let errorView = ErrorView()
     let refreshHUD = Hud(frame: .zero)
+    private let refreshControl = UIRefreshControl()
 
     let loadingIndicator = UIActivityIndicatorView(style: .medium)
 
@@ -102,20 +103,25 @@ extension NoticeViewController {
         layout.minimumInteritemSpacing = 0.0
 
         collectionView.backgroundColor = .white
+        collectionView.alwaysBounceVertical = true
         collectionView.dataSource = self
         collectionView.delegate = self
         collectionView.register(NoticeCell.self, forCellWithReuseIdentifier: "notice")
+        refreshControl.addTarget(self, action: #selector(refreshAction), for: .valueChanged)
+        collectionView.refreshControl = refreshControl
         view.addSubview(collectionView)
 
         view.addSubview(emptyView)
-        
+
+        let retryTap = UITapGestureRecognizer(target: self, action: #selector(refreshAction))
+        errorView.addGestureRecognizer(retryTap)
         view.addSubview(errorView)
 
         view.addSubview(loadingIndicator)
+        view.addSubview(refreshHUD)
     }
 
     private func setupAutoLayout() {
-        view.addSubview(navigationBar)
         navigationBar.snp.makeConstraints({ (make) in
             make.top.equalTo(self.view.safeAreaLayoutGuide.snp.top)
             make.leading.trailing.equalTo(self.view)
@@ -133,9 +139,15 @@ extension NoticeViewController {
         emptyView.snp.makeConstraints { (make) in
             make.edges.equalTo(collectionView)
         }
-        
+
         errorView.snp.makeConstraints { (make) in
             make.edges.equalTo(collectionView)
+        }
+
+        refreshHUD.snp.makeConstraints { (make) in
+            make.center.equalTo(view)
+            make.width.lessThanOrEqualTo(view.snp.width).offset(-20.0)
+            make.height.lessThanOrEqualTo(view.snp.height).offset(-20.0)
         }
     }
 
@@ -218,23 +230,30 @@ extension NoticeViewController {
         }
         .skipRepeats()
 
-        if AppEnvironment.current.settings.currentUsername.value != nil {
+        let hasAuthCookie = (AppEnvironment.current.cookieStorage.cookies ?? []).contains {
+            NetworkSessionPolicy.cookieMatchesCurrentForum($0)
+                && $0.name.lowercased().hasSuffix("_auth")
+                && !$0.value.isEmpty
+        }
+        if AppEnvironment.current.settings.currentUsername.value != nil || hasAuthCookie {
             loadNotices()
         } else {
             state.value = .allLoaded([])
         }
     }
-    
+
     private func loadNotices() {
         AppEnvironment.current.apiService.notices(page: 1) { [weak self] result in
             guard let strongSelf = self else { return }
-            
-            switch result {
-            case .success(let noticeList):
-                let notices = noticeList.list.sorted(by: { $0.dateline > $1.dateline })
-                strongSelf.state.value = .loaded(notices)
-            case .failure(let error):
-                strongSelf.state.value = .error(.networkError(error))
+            DispatchQueue.main.async {
+                strongSelf.refreshControl.endRefreshing()
+                switch result {
+                case .success(let noticeList):
+                    let notices = noticeList.list.sorted(by: { $0.dateline > $1.dateline })
+                    strongSelf.state.value = .loaded(notices)
+                case .failure(let error):
+                    strongSelf.state.value = .error(.networkError(error))
+                }
             }
         }
     }
@@ -253,6 +272,13 @@ extension NoticeViewController {
 
     @objc func backAction(_ sender: Any) {
         navigationController?.popViewController(animated: true)
+    }
+
+    @objc func refreshAction(_ sender: Any) {
+        if case .error = state.value {
+            state.value = .loading
+        }
+        loadNotices()
     }
 }
 
