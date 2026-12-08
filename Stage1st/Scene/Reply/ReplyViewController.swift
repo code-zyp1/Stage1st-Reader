@@ -424,7 +424,7 @@ extension ReplyViewController: UIImagePickerControllerDelegate, UINavigationCont
         }
     }
 
-    private static func compressImageForUpload(_ image: UIImage, maxBytes: Int) -> Data? {
+    static func compressImageForUpload(_ image: UIImage, maxBytes: Int) -> Data? {
         let maxDimension: CGFloat = 2048.0
         var targetImage = image
 

@@ -104,22 +104,24 @@ extension Floor {
 public extension Floor {
 
     var firstQuoteReplyLink: String? {
+        let pattern = #"<div class="quote"><blockquote>(?:(?!</blockquote>)[\s\S])*?<a[^>]*href="([^"]*)""#
         guard
-            let urlString = S1Global.regexExtract(from: content, withPattern: "<div class=\"quote\"><blockquote><a href=\"([^\"]*)\"", andColums: [1]).first
+            let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]),
+            let match = regex.firstMatch(in: content, options: [], range: NSRange(content.startIndex..., in: content)),
+            let range = Range(match.range(at: 1), in: content)
         else {
             return nil
         }
 
-        let unescapedURLString = urlString.aibo_stringByUnescapingFromHTML()
-
+        let unescapedURLString = String(content[range]).aibo_stringByUnescapingFromHTML()
         S1LogDebug("First Quote Floor url: \(unescapedURLString)")
         return unescapedURLString
     }
 
     var firstQuoteReplyFloorID: Int? {
         guard
-            let urlString = S1Global.regexExtract(from: content, withPattern: "<div class=\"quote\"><blockquote><a href=\"([^\"]*)\"", andColums: [1]).first,
-            let floorIDString = Parser.extractQuerys(from: urlString.aibo_stringByUnescapingFromHTML())["pid"],
+            let urlString = firstQuoteReplyLink,
+            let floorIDString = Parser.extractQuerys(from: urlString)["pid"],
             let floorID = Int(floorIDString)
         else {
             return nil

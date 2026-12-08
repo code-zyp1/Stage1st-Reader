@@ -36,14 +36,20 @@ final class QuoteFloorViewModel: NSObject, PageRenderer {
     func loadMoreQuoteFloors() async -> [Floor] {
         var currentFloorLink: String? = initialLink
         var floors = [Floor]()
+        var visitedFloorIDs = Set<Int>()
+        let maxDepth = 10
         do {
-            while currentFloorLink != nil {
-                var floor = getFloorFromCache(link: currentFloorLink!)
+            while let link = currentFloorLink, floors.count < maxDepth {
+                var floor = getFloorFromCache(link: link)
                 if floor == nil {
-                    floor = try await getFloorFromServer(link: currentFloorLink!)
+                    floor = try await getFloorFromServer(link: link)
                 }
 
-                let unwrappedFloor = floor!
+                guard let unwrappedFloor = floor else { break }
+                if visitedFloorIDs.contains(unwrappedFloor.id) {
+                    break
+                }
+                visitedFloorIDs.insert(unwrappedFloor.id)
 
                 S1LogDebug("floor \(unwrappedFloor.id) inserted")
                 floors.insert(unwrappedFloor, at: 0)
@@ -68,14 +74,35 @@ final class QuoteFloorViewModel: NSObject, PageRenderer {
     }
 
     func getFloorFromServer(link: String) async throws -> Floor {
+        let queryPID = Parser.extractQuerys(from: link)["pid"].flatMap { Int($0) }
         let topic = try await AppEnvironment.current.apiService.findPost(urlString: link)
-        guard topic.topicID == self.topic.topicID else { throw "topicID mismatch \(topic.topicID) != \(self.topic.topicID)" }
-        let targetFloorPage = topic.lastViewedPage!.intValue
-        guard let targetFloorID = Int(topic.locateFloorIDTag!.replacingOccurrences(of: "pid", with: "")) else { throw "Invalid targetFloorPage: \(targetFloorPage)" }
+        guard topic.topicID == self.topic.topicID else {
+            throw "topicID mismatch \(topic.topicID) != \(self.topic.topicID)"
+        }
+        let targetFloorPage = max(1, topic.lastViewedPage?.intValue ?? 1)
+        let tagPID = topic.locateFloorIDTag?.replacingOccurrences(of: "pid", with: "")
+        guard let targetFloorID = (tagPID.flatMap { Int($0) }) ?? queryPID else {
+            throw "Invalid targetFloorID for page: \(targetFloorPage)"
+        }
+
+        if let cached = AppEnvironment.current.dataCenter.searchFloorInCache(by: targetFloorID) {
+            return cached
+        }
+
         S1LogDebug("targetFloorPage: \(targetFloorPage) targetFloorID: \(targetFloorID)")
-        let targetPageFloors = try await AppEnvironment.current.dataCenter.floors(topicID: topic.topicID.intValue, page: targetFloorPage)
-        guard let floor = targetPageFloors.first(where: { $0.id == targetFloorID }) else { throw "Cound not found \(targetFloorID) in page \(targetFloorPage)" }
-        return floor
+        var candidatePages = [targetFloorPage]
+        if targetFloorPage > 1 {
+            candidatePages.append(targetFloorPage - 1)
+        }
+        candidatePages.append(targetFloorPage + 1)
+
+        for page in candidatePages {
+            let pageFloors = try await AppEnvironment.current.dataCenter.floors(topicID: topic.topicID.intValue, page: page)
+            if let floor = pageFloors.first(where: { $0.id == targetFloorID }) {
+                return floor
+            }
+        }
+        throw "Could not find floor \(targetFloorID) near page \(targetFloorPage)"
     }
 }
 

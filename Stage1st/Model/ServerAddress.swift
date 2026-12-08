@@ -159,7 +159,50 @@ extension ServerAddress {
             }
         }
 
+        guard let targetHost = url.host?.lowercased(), !targetHost.isEmpty else {
+            return false
+        }
+        let targetRoot = NetworkSessionPolicy.rootDomain(from: targetHost)
+        let knownRoots: Set<String> = ["stage1st.com", "saraba1st.com", "stage1.cc"]
+        if knownRoots.contains(targetRoot) {
+            return true
+        }
+        for baseURL in [main, page, api] + used {
+            if let baseHost = URL(string: baseURL)?.host?.lowercased(), !baseHost.isEmpty {
+                if baseHost == targetHost || NetworkSessionPolicy.rootDomain(from: baseHost) == targetRoot {
+                    return true
+                }
+            }
+        }
         return false
+    }
+
+    /// Resolves both full S1 URLs (any http/https/www/mirror host variant) and relative Discuz links
+    /// that WKWebView resolved against a local `file://` template baseURL (e.g. `file:///.../forum.php?...`).
+    func resolveForumURL(from url: URL) -> URL? {
+        if url.isFileURL {
+            if FileManager.default.fileExists(atPath: url.path) {
+                return nil
+            }
+            let fileName = url.lastPathComponent
+            let isDiscuzRelativeLink = fileName == "forum.php"
+                || fileName == "home.php"
+                || fileName == "misc.php"
+                || (fileName.hasPrefix("thread-") && fileName.hasSuffix(".html"))
+            guard isDiscuzRelativeLink else {
+                return nil
+            }
+            var reconstructed = main + "/" + fileName
+            if let query = url.query, !query.isEmpty {
+                reconstructed += "?" + query
+            }
+            if let fragment = url.fragment, !fragment.isEmpty {
+                reconstructed += "#" + fragment
+            }
+            return URL(string: reconstructed)
+        }
+
+        return hasSameDomain(with: url) ? url : nil
     }
 
     func isPrefered(to serverAddress: ServerAddress) -> Bool {

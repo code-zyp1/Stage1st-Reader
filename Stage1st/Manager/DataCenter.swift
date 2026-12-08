@@ -325,6 +325,10 @@ extension DataCenter {
     func searchFloorInCache(by floorID: Int) -> Floor? {
         return cacheDatabaseManager.floor(id: floorID)
     }
+
+    func cachedFloors(for topicID: Int, page: Int) -> [Floor]? {
+        return cacheDatabaseManager.floors(in: topicID, page: page)
+    }
 }
 
 // MARK: Reply

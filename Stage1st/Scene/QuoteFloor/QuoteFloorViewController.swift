@@ -242,15 +242,14 @@ extension QuoteFloorViewController: WKNavigationDelegate {
             return
         }
 
-        if url.absoluteString.hasPrefix("file://") {
-            if url.absoluteString.hasSuffix("html") {
-                decisionHandler(.allow)
-                return
-            }
+        if url.absoluteString.hasPrefix("file://") && url.path.hasSuffix("html") && FileManager.default.fileExists(atPath: url.path) {
+            decisionHandler(.allow)
+            return
         }
 
         // Image URL opened in image Viewer
-        if url.absoluteString.hasSuffix(".jpg") || url.absoluteString.hasSuffix(".gif") || url.absoluteString.hasSuffix(".png") {
+        let lowerURL = url.absoluteString.lowercased()
+        if lowerURL.hasSuffix(".jpg") || lowerURL.hasSuffix(".jpeg") || lowerURL.hasSuffix(".gif") || lowerURL.hasSuffix(".png") || lowerURL.hasSuffix(".webp") {
             AppEnvironment.current.eventTracker.logEvent("Inspect Image", attributes: [
                 "type": "hijack",
                 "source": "QuoteFloor",
@@ -260,9 +259,25 @@ extension QuoteFloorViewController: WKNavigationDelegate {
             return
         }
 
-        if AppEnvironment.current.serverAddress.hasSameDomain(with: url) {
+        if let forumURL = AppEnvironment.current.serverAddress.resolveForumURL(from: url) {
+            let queries = Parser.extractQuerys(from: forumURL.absoluteString)
+            let isFindPost = queries["mod"] == "redirect" || queries["goto"] == "findpost"
+
+            if isFindPost {
+                AppEnvironment.current.apiService.findPost(with: forumURL.absoluteString) { [weak self] result in
+                    guard let strongSelf = self else { return }
+                    DispatchQueue.main.async {
+                        if case let .success(resolvedTopic) = result {
+                            strongSelf.showContentViewController(topic: resolvedTopic)
+                        }
+                    }
+                }
+                decisionHandler(.cancel)
+                return
+            }
+
             // Open as S1 topic
-            if let topic = Parser.extractTopic(from: url.absoluteString) {
+            if let topic = Parser.extractTopic(from: forumURL.absoluteString) {
                 var topic = topic
                 if let tracedTopic = AppEnvironment.current.dataCenter.traced(topicID: topic.topicID.intValue) {
                     let lastViewedPage = topic.lastViewedPage

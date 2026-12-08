@@ -586,6 +586,15 @@ extension ContentViewController {
             strongSelf._presentReplyView(toFloor: nil)
         }))
 
+        if let currentUsername = AppEnvironment.current.settings.currentUsername.value,
+           !currentUsername.isEmpty,
+           viewModel.topic.authorUserName == currentUsername,
+           let firstFloor = viewModel.dataCenter.cachedFloors(for: viewModel.topic.topicID.intValue, page: 1)?.first {
+            moreActionSheet.addAction(UIAlertAction(title: "编辑主楼", style: .default, handler: { [weak self] _ in
+                self?._presentEditPostView(for: firstFloor)
+            }))
+        }
+
         if !shouldPresentingFavoriteButtonOnToolBar() {
             // Favorite Action
             let isFavorite = viewModel.topic.favorite?.boolValue ?? false
@@ -747,6 +756,19 @@ extension ContentViewController {
             replyFloorBlock()
         }))
 
+        if let currentUsername = settings.currentUsername.value,
+           !currentUsername.isEmpty,
+           floor.author.name == currentUsername {
+            floorActionController.addAction(UIAlertAction(title: floor.indexMark == "1" ? "编辑主楼" : "编辑", style: .default, handler: { [weak self] _ in
+                guard let strongSelf = self else { return }
+                guard strongSelf.viewModel.topic.fID != nil else {
+                    strongSelf._alertRefresh()
+                    return
+                }
+                strongSelf._presentEditPostView(for: floor)
+            }))
+        }
+
         #if DEBUG
         floorActionController.addAction(UIAlertAction(title: "Inspect Raw Content", style: .default, handler: { _ in
             S1LogDebug("Raw Content: \n\(floor.content)")
@@ -878,13 +900,14 @@ extension ContentViewController: WKNavigationDelegate {
             return
         }
 
-        if url.absoluteString.hasPrefix("file://") && url.path.hasSuffix("html") {
+        if url.absoluteString.hasPrefix("file://") && url.path.hasSuffix("html") && FileManager.default.fileExists(atPath: url.path) {
             decisionHandler(.allow)
             return
         }
 
         // Image URL opened in image Viewer
-        if url.absoluteString.hasSuffix(".jpg") || url.absoluteString.hasSuffix(".gif") || url.absoluteString.hasSuffix(".png") {
+        let lowerURL = url.absoluteString.lowercased()
+        if lowerURL.hasSuffix(".jpg") || lowerURL.hasSuffix(".jpeg") || lowerURL.hasSuffix(".gif") || lowerURL.hasSuffix(".png") || lowerURL.hasSuffix(".webp") {
             AppEnvironment.current.eventTracker.logEvent("Inspect Image", attributes: [
                 "type": "Hijack",
                 "source": "Content",
@@ -894,9 +917,48 @@ extension ContentViewController: WKNavigationDelegate {
             return
         }
 
-        if AppEnvironment.current.serverAddress.hasSameDomain(with: url) {
+        if let forumURL = AppEnvironment.current.serverAddress.resolveForumURL(from: url) {
+            let queries = Parser.extractQuerys(from: forumURL.absoluteString)
+            let isFindPost = queries["mod"] == "redirect" || queries["goto"] == "findpost"
+
+            if isFindPost, let pidString = queries["pid"], let pid = Int(pidString) {
+                let targetTIDString = queries["ptid"] ?? queries["tid"]
+                if let targetTIDString = targetTIDString,
+                   let targetTID = Int(targetTIDString),
+                   targetTID == viewModel.topic.topicID.intValue {
+                    AppEnvironment.current.eventTracker.logEvent("Open Quote Link", attributes: [
+                        "source": "Content",
+                    ])
+                    showQuoteFloorViewController(quoteLinkURL: forumURL.absoluteString, centerFloorID: pid)
+                    decisionHandler(.cancel)
+                    return
+                }
+
+                // Cross-thread findpost link: resolve in-app instead of opening Safari.
+                hintHUD.showLoadingIndicator()
+                AppEnvironment.current.apiService.findPost(with: forumURL.absoluteString) { [weak self] result in
+                    guard let strongSelf = self else { return }
+                    DispatchQueue.main.async {
+                        switch result {
+                        case let .success(resolvedTopic):
+                            strongSelf.hintHUD.hide(delay: 0.0)
+                            if resolvedTopic.topicID.intValue == strongSelf.viewModel.topic.topicID.intValue {
+                                strongSelf.showQuoteFloorViewController(quoteLinkURL: forumURL.absoluteString, centerFloorID: pid)
+                            } else {
+                                strongSelf.showContentViewController(topic: resolvedTopic)
+                            }
+                        case let .failure(error):
+                            strongSelf.hintHUD.show(message: "无法打开引用帖子：\(error.localizedDescription)")
+                            strongSelf.hintHUD.hide(delay: 2.0)
+                        }
+                    }
+                }
+                decisionHandler(.cancel)
+                return
+            }
+
             // Open as S1 topic
-            if let topic = Parser.extractTopic(from: url.absoluteString) {
+            if let topic = Parser.extractTopic(from: forumURL.absoluteString) {
                 // TODO: Make this logic easy to understand.
                 var topic = topic
                 if let tracedTopic = viewModel.dataCenter.traced(topicID: topic.topicID.intValue) {
@@ -911,23 +973,6 @@ extension ContentViewController: WKNavigationDelegate {
                     "source": "Content",
                 ])
                 showContentViewController(topic: topic)
-                decisionHandler(.cancel)
-                return
-            }
-
-            // Open Quote Link
-            let queries = Parser.extractQuerys(from: url.absoluteString)
-            if
-                let mod = queries["mod"], mod == "redirect",
-                let tidString = queries["ptid"],
-                let tid = Int(tidString), tid == viewModel.topic.topicID.intValue,
-                let pidString = queries["pid"],
-                let pid = Int(pidString)
-            {
-                AppEnvironment.current.eventTracker.logEvent("Open Quote Link", attributes: [
-                    "source": "Content",
-                ])
-                showQuoteFloorViewController(quoteLinkURL: url.absoluteString, centerFloorID: pid)
                 decisionHandler(.cancel)
                 return
             }
@@ -1324,6 +1369,15 @@ private extension ContentViewController {
         replyViewController.textView.attributedText = self.replyDraft ?? NSAttributedString()
 
         present(replyViewController, animated: true, completion: nil)
+    }
+
+    func _presentEditPostView(for floor: Floor) {
+        let editVC = EditPostViewController(topic: viewModel.topic, floor: floor) { [weak self] in
+            self?.refreshCurrentPage(forceUpdate: true, scrollType: .restorePosition)
+        }
+        let nav = UINavigationController(rootViewController: editVC)
+        nav.modalPresentationStyle = .pageSheet
+        present(nav, animated: true, completion: nil)
     }
 }
 

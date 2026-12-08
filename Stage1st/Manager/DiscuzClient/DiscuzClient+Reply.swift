@@ -14,6 +14,19 @@ public struct ReplyUploadContext {
     public let sizeLimitMB: Int
 }
 
+public struct PostEditInfo {
+    public let forumID: Int
+    public let topicID: Int
+    public let floorID: Int
+    public let formhash: String
+    public let posttime: String
+    public let subject: String?
+    public let content: String
+    public let typeID: String?
+    public let readPerm: String?
+    public let uploadContext: ReplyUploadContext?
+}
+
 public extension DiscuzClient {
 
     static func extractAttachedImageIDs(from text: String) -> [String] {
@@ -248,6 +261,193 @@ public extension DiscuzClient {
 
         return WebKitBridgeTransport.shared.fetchText(urlString: urlString, method: "POST", formParameters: bodyParameters) { result in
             completion(result.map { _ in () })
+        }
+    }
+
+    @discardableResult
+    func fetchEditPostInfo(
+        forumID: Int,
+        topicID: Int,
+        floorID: Int,
+        completion: @escaping (Result<PostEditInfo, Error>) -> Void
+    ) -> CancellableRequest {
+        let urlString = generateURLString(
+            baseURL() + "/forum.php",
+            parameters: [
+                "mod": "post",
+                "action": "edit",
+                "fid": forumID,
+                "tid": topicID,
+                "pid": floorID
+            ]
+        )
+
+        return WebKitBridgeTransport.shared.fetchText(urlString: urlString) { result in
+            switch result {
+            case let .success(response):
+                let html = response.bodyText
+                func firstCapture(_ pattern: String, options: NSRegularExpression.Options = [.caseInsensitive]) -> String? {
+                    guard let regex = try? NSRegularExpression(pattern: pattern, options: options),
+                          let match = regex.firstMatch(in: html, options: [], range: NSRange(html.startIndex..., in: html)),
+                          let range = Range(match.range(at: 1), in: html) else {
+                        return nil
+                    }
+                    return String(html[range])
+                }
+
+                let rawContent = firstCapture(#"<textarea[^>]*id=["']e_textarea["'][^>]*>([\s\S]*?)</textarea>"#)
+                    ?? firstCapture(#"<textarea[^>]*name=["']message["'][^>]*>([\s\S]*?)</textarea>"#)
+                    ?? firstCapture(#"<textarea[^>]*>([\s\S]*?)</textarea>"#)
+
+                guard let encodedContent = rawContent else {
+                    let messageBlock = firstCapture(#"<div[^>]*id=["']messagetext["'][^>]*>([\s\S]*?)</div>"#)
+                        ?? firstCapture(#"errorhandle_\('([^']+)'"#)
+                    let reason = messageBlock.map { WAFDetector.plainTextSummary(from: $0, maxLength: 140) }
+                        ?? "无法获取编辑内容（可能没有编辑权限、未登录或已超过编辑时限）"
+                    S1LogWarn("[EditPost] Missing textarea for pid=\(floorID): \(reason)")
+                    completion(.failure(DiscuzError.serverError(message: reason)))
+                    return
+                }
+
+                let formhash = firstCapture(#"name=["']formhash["'][^>]*value=["']([^"']+)["']"#)
+                    ?? firstCapture(#"value=["']([^"']+)["'][^>]*name=["']formhash["']"#)
+                    ?? AppEnvironment.current.dataCenter.formhash.value
+                    ?? ""
+
+                guard !formhash.isEmpty else {
+                    completion(.failure(DiscuzError.serverError(message: "无法获取编辑校验码（formhash），请重新登录后再试")))
+                    return
+                }
+
+                let posttime = firstCapture(#"name=["']posttime["'][^>]*value=["']([^"']+)["']"#)
+                    ?? "\(Int(Date().timeIntervalSince1970))"
+
+                let rawSubject = firstCapture(#"<input[^>]*name=["']subject["'][^>]*value=["']([^"']*)["']"#)
+                    ?? firstCapture(#"<input[^>]*value=["']([^"']*)["'][^>]*name=["']subject["']"#)
+                let subject = rawSubject?.aibo_stringByUnescapingFromHTML()
+
+                var selectedTypeID: String?
+                if let typeSelect = firstCapture(#"<select[^>]*name=["']typeid["'][^>]*>([\s\S]*?)</select>"#) {
+                    if let regex = try? NSRegularExpression(pattern: #"<option[^>]*value=["']([^"']+)["'][^>]*selected"#, options: [.caseInsensitive]),
+                       let match = regex.firstMatch(in: typeSelect, options: [], range: NSRange(typeSelect.startIndex..., in: typeSelect)),
+                       let range = Range(match.range(at: 1), in: typeSelect) {
+                        selectedTypeID = String(typeSelect[range])
+                    } else if let regex = try? NSRegularExpression(pattern: #"<option[^>]*selected[^>]*value=["']([^"']+)["']"#, options: [.caseInsensitive]),
+                              let match = regex.firstMatch(in: typeSelect, options: [], range: NSRange(typeSelect.startIndex..., in: typeSelect)),
+                              let range = Range(match.range(at: 1), in: typeSelect) {
+                        selectedTypeID = String(typeSelect[range])
+                    }
+                }
+
+                var selectedReadPerm: String?
+                if let permSelect = firstCapture(#"<select[^>]*name=["']readperm["'][^>]*>([\s\S]*?)</select>"#) {
+                    if let regex = try? NSRegularExpression(pattern: #"<option[^>]*value=["']([^"']+)["'][^>]*selected"#, options: [.caseInsensitive]),
+                       let match = regex.firstMatch(in: permSelect, options: [], range: NSRange(permSelect.startIndex..., in: permSelect)),
+                       let range = Range(match.range(at: 1), in: permSelect) {
+                        selectedReadPerm = String(permSelect[range])
+                    }
+                } else {
+                    selectedReadPerm = firstCapture(#"<input[^>]*name=["']readperm["'][^>]*value=["']([^"']*)["']"#)
+                }
+
+                var uploadContext: ReplyUploadContext?
+                if let uid = firstCapture(#"name=["']uid["']\s+value=["'](\d+)["']"#),
+                   let hash = firstCapture(#"name=["']hash["']\s+value=["']([a-fA-F0-9]+)["']"#) {
+                    let limitMB = firstCapture(#"小于\s*(\d+)\s*MB"#).flatMap { Int($0) } ?? 4
+                    uploadContext = ReplyUploadContext(uid: uid, hash: hash, sizeLimitMB: max(1, limitMB))
+                }
+
+                let editInfo = PostEditInfo(
+                    forumID: forumID,
+                    topicID: topicID,
+                    floorID: floorID,
+                    formhash: formhash,
+                    posttime: posttime,
+                    subject: subject,
+                    content: encodedContent.aibo_stringByUnescapingFromHTML(),
+                    typeID: selectedTypeID,
+                    readPerm: selectedReadPerm,
+                    uploadContext: uploadContext
+                )
+                completion(.success(editInfo))
+            case let .failure(error):
+                completion(.failure(error))
+            }
+        }
+    }
+
+    @discardableResult
+    func submitPostEdit(
+        info: PostEditInfo,
+        editedSubject: String?,
+        editedContent: String,
+        completion: @escaping (Result<Void, Error>) -> Void
+    ) -> CancellableRequest {
+        let urlString = generateURLString(
+            baseURL() + "/forum.php",
+            parameters: [
+                "mod": "post",
+                "action": "edit",
+                "editsubmit": "yes",
+                "inajax": "yes",
+                "wysiwyg": 1,
+                "delete": 0
+            ]
+        )
+
+        var bodyParameters: [String: String] = [
+            "fid": "\(info.forumID)",
+            "tid": "\(info.topicID)",
+            "pid": "\(info.floorID)",
+            "formhash": info.formhash,
+            "posttime": info.posttime,
+            "usesig": "1",
+            "allownoticeauthor": "1",
+            "message": editedContent
+        ]
+
+        if let subject = editedSubject ?? info.subject {
+            bodyParameters["subject"] = subject
+        }
+        if let typeID = info.typeID, !typeID.isEmpty {
+            bodyParameters["typeid"] = typeID
+        }
+        if let readPerm = info.readPerm, !readPerm.isEmpty {
+            bodyParameters["readperm"] = readPerm
+        }
+
+        let initialAttachIDs = Set(DiscuzClient.extractAttachedImageIDs(from: info.content))
+        for aid in initialAttachIDs {
+            bodyParameters["attachupdate[\(aid)]"] = ""
+        }
+        for aid in DiscuzClient.extractAttachedImageIDs(from: editedContent) where !initialAttachIDs.contains(aid) {
+            bodyParameters["attachnew[\(aid)][description]"] = ""
+            bodyParameters["attachnew[\(aid)][readperm]"] = ""
+        }
+
+        return WebKitBridgeTransport.shared.fetchText(urlString: urlString, method: "POST", formParameters: bodyParameters) { result in
+            switch result {
+            case let .success(response):
+                let body = response.bodyText
+                if body.contains("succeedhandle_") || body.contains("post_edit_succeed") {
+                    S1LogInfo("[EditPost] Successfully edited pid=\(info.floorID)")
+                    completion(.success(()))
+                    return
+                }
+                if let regex = try? NSRegularExpression(pattern: #"errorhandle_\('([^']+)'"#, options: []),
+                   let match = regex.firstMatch(in: body, options: [], range: NSRange(body.startIndex..., in: body)),
+                   let range = Range(match.range(at: 1), in: body) {
+                    let msg = String(body[range])
+                    S1LogWarn("[EditPost] Server rejected edit: \(msg)")
+                    completion(.failure(DiscuzError.serverError(message: msg)))
+                    return
+                }
+                let summary = WAFDetector.plainTextSummary(from: body, maxLength: 140)
+                S1LogWarn("[EditPost] Unexpected edit response: \(summary)")
+                completion(.failure(DiscuzError.serverError(message: summary.isEmpty ? "编辑失败，请稍后重试" : summary)))
+            case let .failure(error):
+                completion(.failure(error))
+            }
         }
     }
 }
