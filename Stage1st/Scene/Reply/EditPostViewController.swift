@@ -395,7 +395,7 @@ extension EditPostViewController: ReplyAccessoryViewDelegate, MahjongFaceInputVi
                 self?.present(picker, animated: true, completion: nil)
             })
         }
-        sheet.addAction(UIAlertAction(title: "取消", style: .cancel, completion: nil))
+        sheet.addAction(UIAlertAction(title: "取消", style: .cancel, handler: nil))
         if let popover = sheet.popoverPresentationController {
             popover.sourceView = button
             popover.sourceRect = button.bounds
