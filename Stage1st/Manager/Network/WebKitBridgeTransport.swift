@@ -34,9 +34,10 @@ public struct WebKitHTTPResponse {
     public let contentType: String
     public let tengineError: String
     public let bodyText: String
+    public let binaryData: Data?
 
     public var data: Data {
-        return Data(bodyText.utf8)
+        return binaryData ?? Data(bodyText.utf8)
     }
 }
 
@@ -163,6 +164,30 @@ final class WebKitBridgeTransport: NSObject {
                 method: method,
                 formParameters: formParameters,
                 multipartPayload: nil,
+                responseMode: "text",
+                didPromptWAF: false,
+                backoffRound: 0,
+                serverErrorRound: 0,
+                completion: completion
+            )
+        }
+        return task
+    }
+
+    @discardableResult
+    func fetchBinary(
+        urlString: String,
+        completion: @escaping (Result<WebKitHTTPResponse, Error>) -> Void
+    ) -> WebKitBridgeTask {
+        let task = WebKitBridgeTask()
+        DispatchQueue.main.async { [weak self] in
+            self?.executeFetch(
+                task: task,
+                urlString: urlString,
+                method: "GET",
+                formParameters: nil,
+                multipartPayload: nil,
+                responseMode: "binary",
                 didPromptWAF: false,
                 backoffRound: 0,
                 serverErrorRound: 0,
@@ -197,6 +222,7 @@ final class WebKitBridgeTransport: NSObject {
                 method: "POST",
                 formParameters: nil,
                 multipartPayload: payload,
+                responseMode: "text",
                 didPromptWAF: false,
                 backoffRound: 0,
                 serverErrorRound: 0,
@@ -214,6 +240,7 @@ final class WebKitBridgeTransport: NSObject {
         method: String,
         formParameters: [String: String]?,
         multipartPayload: [String: Any]?,
+        responseMode: String,
         didPromptWAF: Bool,
         backoffRound: Int,
         serverErrorRound: Int,
@@ -241,6 +268,7 @@ final class WebKitBridgeTransport: NSObject {
                     method: method,
                     formParameters: formParameters,
                     multipartPayload: multipartPayload,
+                    responseMode: responseMode,
                     didPromptWAF: didPromptWAF,
                     backoffRound: backoffRound,
                     serverErrorRound: serverErrorRound,
@@ -307,6 +335,7 @@ private extension WebKitBridgeTransport {
         method: String,
         formParameters: [String: String]?,
         multipartPayload: [String: Any]?,
+        responseMode: String,
         didPromptWAF: Bool,
         backoffRound: Int,
         serverErrorRound: Int,
@@ -318,6 +347,7 @@ private extension WebKitBridgeTransport {
             "id": requestID,
             "url": urlString,
             "method": method,
+            "responseMode": responseMode,
         ]
         if let formParameters = formParameters {
             payload["form"] = formParameters
@@ -351,13 +381,15 @@ private extension WebKitBridgeTransport {
                     httpVersion: "HTTP/1.1",
                     headerFields: headerFields
                 )
-                if WAFDetector.isWAFChallenge(requestURL: response.url ?? URL(string: urlString), response: fakeHTTPResponse, data: response.data) {
+                let isHTMLForBinary = responseMode == "binary" && response.contentType.lowercased().contains("text/html")
+                if isHTMLForBinary || WAFDetector.isWAFChallenge(requestURL: response.url ?? URL(string: urlString), response: fakeHTTPResponse, data: response.data) {
                     self.handleWAFResponse(
                         task: task,
                         urlString: urlString,
                         method: method,
                         formParameters: formParameters,
                         multipartPayload: multipartPayload,
+                        responseMode: responseMode,
                         response: response,
                         didPromptWAF: didPromptWAF,
                         backoffRound: backoffRound,
@@ -377,6 +409,7 @@ private extension WebKitBridgeTransport {
                                 method: method,
                                 formParameters: formParameters,
                                 multipartPayload: multipartPayload,
+                                responseMode: responseMode,
                                 didPromptWAF: didPromptWAF,
                                 backoffRound: backoffRound,
                                 serverErrorRound: serverErrorRound + 1,
@@ -392,7 +425,7 @@ private extension WebKitBridgeTransport {
                     completion(.failure(DiscuzError.serverError(message: message)))
                     return
                 }
-                S1LogDebug("[WebKitBridge] OK \(response.statusCode) \(urlString) len=\(response.bodyText.count)")
+                S1LogDebug("[WebKitBridge] OK \(response.statusCode) \(urlString) len=\(response.data.count)")
                 completion(.success(response))
             case let .failure(error):
                 completion(.failure(error))
@@ -413,6 +446,7 @@ private extension WebKitBridgeTransport {
         method: String,
         formParameters: [String: String]?,
         multipartPayload: [String: Any]?,
+        responseMode: String,
         response: WebKitHTTPResponse,
         didPromptWAF: Bool,
         backoffRound: Int,
@@ -432,6 +466,7 @@ private extension WebKitBridgeTransport {
                         method: method,
                         formParameters: formParameters,
                         multipartPayload: multipartPayload,
+                        responseMode: responseMode,
                         didPromptWAF: true,
                         backoffRound: backoffRound + 1,
                         serverErrorRound: 0,
@@ -453,6 +488,7 @@ private extension WebKitBridgeTransport {
                     method: method,
                     formParameters: formParameters,
                     multipartPayload: multipartPayload,
+                    responseMode: responseMode,
                     didPromptWAF: true,
                     backoffRound: 0,
                     serverErrorRound: 0,
@@ -501,12 +537,32 @@ private extension WebKitBridgeTransport {
                     }
                 } catch (e) {}
                 fetch(fetchUrl, opts).then(function(resp) {
+                    var ct = resp.headers.get('content-type') || '';
+                    var te = resp.headers.get('x-tengine-error') || '';
+                    if (req.responseMode === 'binary' && ct.toLowerCase().indexOf('text/html') === -1) {
+                        return resp.arrayBuffer().then(function(buf) {
+                            var bytes = new Uint8Array(buf);
+                            var chunks = [];
+                            var step = 0x8000;
+                            for (var i = 0; i < bytes.length; i += step) {
+                                chunks.push(String.fromCharCode.apply(null, bytes.subarray(i, i + step)));
+                            }
+                            post({
+                                id: req.id,
+                                status: resp.status,
+                                contentType: ct,
+                                tengineError: te,
+                                url: resp.url || req.url,
+                                bodyBase64: btoa(chunks.join(''))
+                            });
+                        });
+                    }
                     return resp.text().then(function(text) {
                         post({
                             id: req.id,
                             status: resp.status,
-                            contentType: resp.headers.get('content-type') || '',
-                            tengineError: resp.headers.get('x-tengine-error') || '',
+                            contentType: ct,
+                            tengineError: te,
                             url: resp.url || req.url,
                             body: text
                         });
@@ -544,13 +600,20 @@ extension WebKitBridgeTransport: WKScriptMessageHandler {
         let tengineError = dict["tengineError"] as? String ?? ""
         let responseURLString = dict["url"] as? String
         let body = dict["body"] as? String ?? ""
+        let binaryData: Data?
+        if let base64 = dict["bodyBase64"] as? String {
+            binaryData = Data(base64Encoded: base64)
+        } else {
+            binaryData = nil
+        }
 
         callback(.success(WebKitHTTPResponse(
             url: responseURLString.flatMap { URL(string: $0) },
             statusCode: status,
             contentType: contentType,
             tengineError: tengineError,
-            bodyText: body
+            bodyText: body,
+            binaryData: binaryData
         )))
     }
 }

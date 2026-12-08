@@ -109,6 +109,42 @@ enum NetworkSessionPolicy {
         let cookieDomain = cookie.domain.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
         return cookieDomain == host || cookieDomain == root || host.hasSuffix("." + cookieDomain) || cookieDomain.hasSuffix("." + root)
     }
+
+    /// Returns true if the URL belongs to the current forum host (or same stage1st/saraba1st root domain)
+    /// and therefore shares the same Aliyun ESA WAF clearance and Discuz login cookies.
+    static func isSameOriginForumURL(_ url: URL) -> Bool {
+        guard let targetHost = url.host?.lowercased(), !targetHost.isEmpty else {
+            return false
+        }
+        if let baseHost = currentBaseHost()?.lowercased() {
+            if targetHost == baseHost {
+                return true
+            }
+            if rootDomain(from: targetHost) == rootDomain(from: baseHost) {
+                // Subdomains like avatar.stage1st.com or static.stage1st.com cannot be fetched via relative same-origin
+                // unless rewritten; only true main/www/bbs forum hosts match same-origin fetch.
+                return targetHost == "www.\(baseHost)" || baseHost == "www.\(targetHost)"
+            }
+        }
+        return false
+    }
+
+    /// Rewrites deprecated static.stage1st.com/image/... URLs (whose DNS points to 127.0.0.1) to the active main host.
+    static func rewriteDeadStaticURL(_ rawURLString: String) -> String {
+        let trimmed = rawURLString.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = trimmed.lowercased()
+        let baseMain = AppEnvironment.current.serverAddress.main
+        if lower.hasPrefix("https://static.stage1st.com/image/") {
+            return baseMain + "/static/image/" + trimmed.dropFirst("https://static.stage1st.com/image/".count)
+        }
+        if lower.hasPrefix("http://static.stage1st.com/image/") {
+            return baseMain + "/static/image/" + trimmed.dropFirst("http://static.stage1st.com/image/".count)
+        }
+        if lower.hasPrefix("//static.stage1st.com/image/") {
+            return baseMain + "/static/image/" + trimmed.dropFirst("//static.stage1st.com/image/".count)
+        }
+        return trimmed
+    }
 }
 
 // MARK: - Cookie Synchronization & Persistence

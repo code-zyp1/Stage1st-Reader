@@ -42,10 +42,35 @@ extension Floor {
         self.creationDate = DiscuzDateParser.parse(timestamp: rawPost.dbdateline, formatted: rawPost.dateline)
             ?? Date(timeIntervalSince1970: 0)
         self.content = rawPost.message ?? ""
-        self.attachments = (rawPost.attachments ?? [:]).compactMapValues({ (attachment) in
-            guard let attachmentInfo = attachment.attachment else { return nil }
-            guard let url = attachment.url else { return nil }
-            return url.appendingPathComponent(attachmentInfo)
+        let baseMain = AppEnvironment.current.serverAddress.main
+        self.attachments = (rawPost.attachments ?? [:]).compactMapValues({ (attachment) -> URL? in
+            if attachment.isimage == "0" {
+                return nil
+            }
+            guard let rawPath = attachment.attachment?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !rawPath.isEmpty else {
+                return nil
+            }
+            if rawPath.lowercased().hasPrefix("http://") || rawPath.lowercased().hasPrefix("https://") {
+                return URL(string: NetworkSessionPolicy.rewriteDeadStaticURL(rawPath))
+            }
+            if rawPath.hasPrefix("//") {
+                return URL(string: NetworkSessionPolicy.rewriteDeadStaticURL("https:" + rawPath))
+            }
+            if let url = attachment.url {
+                let urlStr = url.absoluteString.trimmingCharacters(in: .whitespacesAndNewlines)
+                if urlStr.lowercased().hasPrefix("http://") || urlStr.lowercased().hasPrefix("https://") {
+                    let rewritten = NetworkSessionPolicy.rewriteDeadStaticURL(urlStr)
+                    return URL(string: rewritten)?.appendingPathComponent(rawPath)
+                }
+                if !urlStr.isEmpty {
+                    let cleanPrefix = urlStr.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                    let cleanPath = rawPath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                    return URL(string: "\(baseMain)/\(cleanPrefix)/\(cleanPath)")
+                }
+            }
+            let cleanPath = rawPath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            return URL(string: "\(baseMain)/data/attachment/forum/\(cleanPath)")
         })
 
         self.preprocess()
@@ -76,7 +101,7 @@ extension Floor {
 
         guard
             attachments.count > 0,
-            let re = try? NSRegularExpression(pattern: "\\[attach\\]([\\d]*)\\[/attach\\]", options: [.dotMatchesLineSeparators])
+            let re = try? NSRegularExpression(pattern: "\\[attach(?:img)?\\]([\\d]*)\\[/attach(?:img)?\\]", options: [.dotMatchesLineSeparators, .caseInsensitive])
         else {
             return
         }
@@ -88,10 +113,11 @@ extension Floor {
 
         re.enumerateMatches(in: content, options: [], range: range) { (result, flags, stop) in
             guard let result = result else { return }
+            let fullMatch = contentAsNSString.substring(with: result.range(at: 0))
             let attachmentID = contentAsNSString.substring(with: result.range(at: 1))
             guard let attachmentURL = self.attachments[attachmentID] else { return }
             let imageNode = render(Node.img(attributes: [.src(attachmentURL.absoluteString)]))
-            replaceList.append(("[attach]" + attachmentID + "[/attach]", imageNode))
+            replaceList.append((fullMatch, imageNode))
             inlinedAttachmentIDs.append(attachmentID)
         }
 

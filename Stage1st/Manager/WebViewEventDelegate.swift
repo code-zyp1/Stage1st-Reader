@@ -196,8 +196,25 @@ extension ImagePresenter where Self: UIViewController, Self: JTSImageViewControl
             self.presentType = .image
             S1LogDebug("[ImagePresenter] JTS View Image: \(imageURL)")
 
-            func configureImageInfo(completion: @escaping (JTSImageInfo) -> Void) {
+            func decodeUIImage(from data: Data, mimeType: String) -> UIImage? {
+                if mimeType.lowercased().contains("gif") {
+                    let tempURL = FileManager.default.temporaryDirectory
+                        .appendingPathComponent("s1_preview_\(UUID().uuidString).gif")
+                    if (try? data.write(to: tempURL)) != nil,
+                       let animated = JTSAnimatedGIFUtility.animatedImage(withAnimatedGIFURL: tempURL) {
+                        try? FileManager.default.removeItem(at: tempURL)
+                        return animated
+                    }
+                    try? FileManager.default.removeItem(at: tempURL)
+                }
+                return UIImage(data: data)
+            }
+
+            func configureImageInfo(preloadedImage: UIImage?, completion: @escaping (JTSImageInfo) -> Void) {
                 let imageInfo = JTSImageInfo()
+                if let preloadedImage = preloadedImage {
+                    imageInfo.image = preloadedImage
+                }
                 imageInfo.imageURL = imageURL
                 switch transitionSource {
                 case .offScreen:
@@ -215,18 +232,41 @@ extension ImagePresenter where Self: UIViewController, Self: JTSImageViewControl
                 }
             }
 
-            configureImageInfo { [weak self] (imageInfo) in
-                guard let self = self else { return }
-                let imageViewController = JTSImageViewController(imageInfo: imageInfo, mode: .image, backgroundStyle: .blurred)
-                imageViewController?.interactionsDelegate = self
-                imageViewController?.optionsDelegate = self
-                imageViewController?.modalPresentationStyle = .fullScreen
-                switch transitionSource {
-                case .offScreen:
-                    imageViewController?.show(from: self, transition: .fromOffscreen)
-                default:
-                    imageViewController?.show(from: self, transition: .fromOriginalPosition)
+            func presentViewer(preloadedImage: UIImage?) {
+                configureImageInfo(preloadedImage: preloadedImage) { [weak self] (imageInfo) in
+                    guard let self = self else { return }
+                    let imageViewController = JTSImageViewController(imageInfo: imageInfo, mode: .image, backgroundStyle: .blurred)
+                    imageViewController?.interactionsDelegate = self
+                    imageViewController?.optionsDelegate = self
+                    imageViewController?.modalPresentationStyle = .fullScreen
+                    switch transitionSource {
+                    case .offScreen:
+                        imageViewController?.show(from: self, transition: .fromOffscreen)
+                    default:
+                        imageViewController?.show(from: self, transition: .fromOriginalPosition)
+                    }
                 }
+            }
+
+            let downloader = AppEnvironment.current.webKitImageDownloader
+            if let cached = downloader.cachedImageData(for: imageURL),
+               let img = decodeUIImage(from: cached.data, mimeType: cached.mimeType) {
+                presentViewer(preloadedImage: img)
+                return
+            }
+
+            let resolvedURL = WebKitImageDownloader.normalizedHTTPURL(from: imageURL) ?? imageURL
+            if NetworkSessionPolicy.isSameOriginForumURL(resolvedURL) {
+                downloader.fetchImageData(for: resolvedURL) { result in
+                    switch result {
+                    case let .success(payload):
+                        presentViewer(preloadedImage: decodeUIImage(from: payload.data, mimeType: payload.mimeType))
+                    case .failure:
+                        presentViewer(preloadedImage: nil)
+                    }
+                }
+            } else {
+                presentViewer(preloadedImage: nil)
             }
         }
     }

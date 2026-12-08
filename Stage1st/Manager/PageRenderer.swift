@@ -129,16 +129,41 @@ extension PageRenderer {
         func processContent(content: String?) -> String {
             func process(HTMLString: String, with floorID: Int) -> String {
                 func processImages(xmlDocument: DDXMLDocument) -> DDXMLDocument {
-                    func isMahjongFaceImage(imageSourceString: String?) -> Bool {
-                        if
-                            let srcString = imageSourceString,
-                            let urlComponents = URLComponents(string: srcString),
-                            urlComponents.host == "static.stage1st.com",
-                            urlComponents.path.hasPrefix("/image/smiley")
-                        {
-                            return true
+                    func resolveImageURLString(_ raw: String) -> String {
+                        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).aibo_stringByUnescapingFromHTML()
+                        let baseMain = AppEnvironment.current.serverAddress.main
+                        if trimmed.hasPrefix("file://") || trimmed.hasPrefix("data:") {
+                            return trimmed
                         }
-                        return false
+                        if trimmed.hasPrefix("//") {
+                            return NetworkSessionPolicy.rewriteDeadStaticURL("https:" + trimmed)
+                        }
+                        if trimmed.lowercased().hasPrefix("http://") || trimmed.lowercased().hasPrefix("https://") {
+                            return NetworkSessionPolicy.rewriteDeadStaticURL(trimmed)
+                        }
+                        if trimmed.hasPrefix("/") {
+                            if let baseURL = URL(string: baseMain), let scheme = baseURL.scheme, let host = baseURL.host {
+                                return "\(scheme)://\(host)\(trimmed)"
+                            }
+                            return baseMain + trimmed
+                        }
+                        return baseMain + "/" + trimmed
+                    }
+
+                    func localMahjongFacePath(for resolvedURLString: String) -> String? {
+                        guard let range = resolvedURLString.range(of: "/image/smiley/", options: .caseInsensitive) else {
+                            return nil
+                        }
+                        var relativePath = String(resolvedURLString[range.upperBound...])
+                        if let qIdx = relativePath.firstIndex(where: { $0 == "?" || $0 == "#" }) {
+                            relativePath = String(relativePath[..<qIdx])
+                        }
+                        guard !relativePath.isEmpty else { return nil }
+                        let localURL = Bundle.main.bundleURL.appendingPathComponent("Mahjong").appendingPathComponent(relativePath)
+                        if FileManager.default.fileExists(atPath: localURL.path) {
+                            return localURL.path
+                        }
+                        return nil
                     }
 
                     guard let images = (try? xmlDocument.nodes(forXPath: "//img")) as? [DDXMLElement] else {
@@ -149,23 +174,22 @@ extension PageRenderer {
                     for image in images {
                         let srcString = image.attribute(forName: "src")?.stringValue
                         let fileString = image.attribute(forName: "file")?.stringValue
+                        let rawCandidate = (fileString?.isEmpty == false ? fileString : srcString)
 
-                        if let fileString = fileString {
-                            image.removeAttribute(forName: "src")
-                            image.addAttribute(withName: "src", stringValue: fileString)
-                        } else if let srcString = srcString, !srcString.hasPrefix("http") {
-                            image.removeAttribute(forName: "src")
-                            image.addAttribute(withName: "src", stringValue: AppEnvironment.current.serverAddress.api + "/" + srcString)
-                        }
+                        if let rawCandidate = rawCandidate, !rawCandidate.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            let resolvedSrc = resolveImageURLString(rawCandidate)
 
-                        if !isMahjongFaceImage(imageSourceString: srcString) {
-                            if let finalImageSrcString = image.attribute(forName: "src")?.stringValue {
-                                // Prepare new image element.
+                            if let localSmileyPath = localMahjongFacePath(for: resolvedSrc) {
+                                image.removeAttribute(forName: "src")
+                                image.addAttribute(withName: "src", stringValue: localSmileyPath)
+                            } else {
+                                // Prepare new image element routed through WebKitImageDownloader (supports WAF + caching).
                                 let imageElement = DDXMLElement(name: "img")
                                 imageElement.addAttribute(withName: "id", stringValue: "\(floorID)-img\(imageIndexInCurrentFloor)")
                                 imageIndexInCurrentFloor += 1
-                                if AppEnvironment.current.settings.displayImage.value == true || AppEnvironment.current.reachability.isReachableViaWiFi() {
-                                    let schemeChangedImageSrcString = finalImageSrcString
+                                let isSmiley = resolvedSrc.lowercased().contains("/image/smiley/")
+                                if isSmiley || AppEnvironment.current.settings.displayImage.value == true || AppEnvironment.current.reachability.isReachableViaWiFi() {
+                                    let schemeChangedImageSrcString = resolvedSrc
                                         .s1_replace(pattern: "^https", with: "images")
                                         .s1_replace(pattern: "^http", with: "image")
                                     imageElement.addAttribute(withName: "src", stringValue: schemeChangedImageSrcString)
@@ -174,33 +198,22 @@ extension PageRenderer {
                                     imageElement.addAttribute(withName: "src", stringValue: placeholderURLString)
                                 }
 
-                                // Transform original image element to link element.
-                                let linkElement = image
-                                linkElement.name = "a"
-                                linkElement.removeAttribute(forName: "src")
-                                linkElement.removeAttribute(forName: "href")
-                                linkElement.addAttribute(withName: "href", stringValue: "javascript:void(0);")
-                                linkElement.removeAttribute(forName: "onclick")
-                                let id = (imageElement.attribute(forName: "id")?.stringValue)!
-                                let linkString = "window.webkit.messageHandlers.stage1st.postMessage({'type': 'image', 'src': '\(finalImageSrcString)', 'id': '\(id)'})"
-                                linkElement.addAttribute(withName: "onclick", stringValue: linkString)
-                                linkElement.addChild(imageElement)
-                            }
-                        } else {
-                            if let urlComponents = URLComponents(string: srcString!) {
-                                var components = urlComponents
-                                components.scheme = nil
-                                components.host = nil
-                                let pathOfMahjongFaceFolder = Bundle.main.bundleURL.appendingPathComponent("Mahjong").absoluteString
-                                    .replacingOccurrences(of: "file://", with: "")
-                                components.path = components.path.replacingOccurrences(of: "/image/smiley/", with: pathOfMahjongFaceFolder)
-                                if let finalURL = try? components.asURL(), FileManager.default.fileExists(atPath: finalURL.absoluteString) {
+                                if isSmiley {
                                     image.removeAttribute(forName: "src")
-                                    image.addAttribute(withName: "src", stringValue: finalURL.absoluteString)
+                                    image.addAttribute(withName: "src", stringValue: imageElement.attribute(forName: "src")?.stringValue ?? resolvedSrc)
                                 } else {
-                                    AppEnvironment.current.eventTracker.logEvent("MahjongFace Cache Miss", attributes: [
-                                        "url": srcString!,
-                                    ])
+                                    // Transform original image element to link element.
+                                    let linkElement = image
+                                    linkElement.name = "a"
+                                    linkElement.removeAttribute(forName: "src")
+                                    linkElement.removeAttribute(forName: "href")
+                                    linkElement.addAttribute(withName: "href", stringValue: "javascript:void(0);")
+                                    linkElement.removeAttribute(forName: "onclick")
+                                    let id = (imageElement.attribute(forName: "id")?.stringValue)!
+                                    let escapedSrc = resolvedSrc.replacingOccurrences(of: "'", with: "\\'")
+                                    let linkString = "window.webkit.messageHandlers.stage1st.postMessage({'type': 'image', 'src': '\(escapedSrc)', 'id': '\(id)'})"
+                                    linkElement.addAttribute(withName: "onclick", stringValue: linkString)
+                                    linkElement.addChild(imageElement)
                                 }
                             }
                         }
