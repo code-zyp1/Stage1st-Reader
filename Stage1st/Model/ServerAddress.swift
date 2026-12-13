@@ -178,8 +178,17 @@ extension ServerAddress {
     }
 
     /// Resolves both full S1 URLs (any http/https/www/mirror host variant) and relative Discuz links
-    /// that WKWebView resolved against a local `file://` template baseURL (e.g. `file:///.../forum.php?...`).
+    /// that WKWebView resolved against a local `file://` template baseURL (e.g. `file:///.../forum.php?...`),
+    /// and unescapes double-encoded `&amp;` query separators emitted by Discuz mobile API v4.
     func resolveForumURL(from url: URL) -> URL? {
+        func cleanAmpersands(_ raw: String) -> String {
+            var s = raw
+            while s.contains("&amp;") {
+                s = s.replacingOccurrences(of: "&amp;", with: "&")
+            }
+            return s
+        }
+
         if url.isFileURL {
             if FileManager.default.fileExists(atPath: url.path) {
                 return nil
@@ -199,10 +208,14 @@ extension ServerAddress {
             if let fragment = url.fragment, !fragment.isEmpty {
                 reconstructed += "#" + fragment
             }
-            return URL(string: reconstructed)
+            return URL(string: cleanAmpersands(reconstructed))
         }
 
-        return hasSameDomain(with: url) ? url : nil
+        guard hasSameDomain(with: url) else {
+            return nil
+        }
+        let cleaned = cleanAmpersands(url.absoluteString)
+        return URL(string: cleaned) ?? url
     }
 
     func isPrefered(to serverAddress: ServerAddress) -> Bool {

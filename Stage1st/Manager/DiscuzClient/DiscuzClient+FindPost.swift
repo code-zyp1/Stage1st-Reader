@@ -15,11 +15,16 @@ public extension DiscuzClient {
         with referenceURLString: String,
         completion: @escaping (Result<S1Topic, Error>) -> Void
     ) -> CancellableRequest {
+        var cleanedReference = referenceURLString
+        while cleanedReference.contains("&amp;") {
+            cleanedReference = cleanedReference.replacingOccurrences(of: "&amp;", with: "&")
+        }
+
         let normalizedURLString: String
-        if referenceURLString.hasPrefix("http://") || referenceURLString.hasPrefix("https://") {
-            normalizedURLString = referenceURLString
+        if cleanedReference.hasPrefix("http://") || cleanedReference.hasPrefix("https://") {
+            normalizedURLString = cleanedReference
         } else {
-            let trimmed = referenceURLString.hasPrefix("/") ? String(referenceURLString.dropFirst()) : referenceURLString
+            let trimmed = cleanedReference.hasPrefix("/") ? String(cleanedReference.dropFirst()) : cleanedReference
             normalizedURLString = baseURL() + "/" + trimmed
         }
 

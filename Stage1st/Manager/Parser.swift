@@ -63,8 +63,12 @@ enum Parser {
 
     static func extractQuerys(from urlString: String) -> [String: String] {
         var result = [String: String]()
+        var cleaned = urlString
+        while cleaned.contains("&amp;") {
+            cleaned = cleaned.replacingOccurrences(of: "&amp;", with: "&")
+        }
 
-        guard let components = URLComponents(string: urlString) else {
+        guard let components = URLComponents(string: cleaned) else {
             return result
         }
 
