@@ -44,6 +44,7 @@ class QuoteFloorViewController: UIViewController, ImagePresenter, UserPresenter,
         webView.scrollView.backgroundColor = .clear
         webView.scrollView.decelerationRate = UIScrollView.DecelerationRate.normal
         webView.scrollView.delegate = self
+        webView.uiDelegate = self
         webView.isOpaque = false
         #if DEBUG
         if #available(iOS 16.4, *) {
@@ -108,9 +109,15 @@ extension QuoteFloorViewController {
         refreshHUD.showLoadingIndicator()
 
         Task {
-            viewModel.floors = await viewModel.loadMoreQuoteFloors()
-            reloadWebView()
-            refreshHUD.hide(delay: 0.3)
+            let loadedFloors = await viewModel.loadMoreQuoteFloors()
+            viewModel.floors = loadedFloors
+            if loadedFloors.isEmpty {
+                refreshHUD.show(message: "未能加载引用楼层（可能已被删除或无权限）")
+                refreshHUD.hide(delay: 2.2)
+            } else {
+                reloadWebView()
+                refreshHUD.hide(delay: 0.3)
+            }
         }
     }
 
@@ -233,6 +240,23 @@ extension QuoteFloorViewController: JTSImageViewControllerOptionsDelegate {
 }
 
 // MARK: WKNavigationDelegate
+
+extension QuoteFloorViewController: WKUIDelegate {
+    func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+        if let url = navigationAction.request.url,
+           let forumURL = AppEnvironment.current.serverAddress.resolveForumURL(from: url) {
+            AppEnvironment.current.apiService.findPost(with: forumURL.absoluteString) { [weak self] result in
+                guard let strongSelf = self else { return }
+                DispatchQueue.main.async {
+                    if case let .success(resolvedTopic) = result {
+                        strongSelf.showContentViewController(topic: resolvedTopic)
+                    }
+                }
+            }
+        }
+        return nil
+    }
+}
 
 extension QuoteFloorViewController: WKNavigationDelegate {
 

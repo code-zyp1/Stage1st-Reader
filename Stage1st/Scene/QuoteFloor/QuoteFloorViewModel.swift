@@ -79,30 +79,45 @@ final class QuoteFloorViewModel: NSObject, PageRenderer {
         guard topic.topicID == self.topic.topicID else {
             throw "topicID mismatch \(topic.topicID) != \(self.topic.topicID)"
         }
-        let targetFloorPage = max(1, topic.lastViewedPage?.intValue ?? 1)
+        let webPage = max(1, topic.lastViewedPage?.intValue ?? 1)
         let tagPID = topic.locateFloorIDTag?.replacingOccurrences(of: "pid", with: "")
         guard let targetFloorID = (tagPID.flatMap { Int($0) }) ?? queryPID else {
-            throw "Invalid targetFloorID for page: \(targetFloorPage)"
+            throw "Invalid targetFloorID for page: \(webPage)"
         }
 
         if let cached = AppEnvironment.current.dataCenter.searchFloorInCache(by: targetFloorID) {
             return cached
         }
 
-        S1LogDebug("targetFloorPage: \(targetFloorPage) targetFloorID: \(targetFloorID)")
-        var candidatePages = [targetFloorPage]
-        if targetFloorPage > 1 {
-            candidatePages.append(targetFloorPage - 1)
+        // Stage1st web `goto=findpost` computes page numbers at 30 posts/page while the app
+        // defaults to 40 posts/page. Query with ppp=30 first so page numbers match 1:1.
+        S1LogDebug("[QuoteFloor] Lookup pid=\(targetFloorID) at webPage=\(webPage) (ppp=30)")
+        var webCandidatePages = [webPage]
+        if webPage > 1 {
+            webCandidatePages.append(webPage - 1)
         }
-        candidatePages.append(targetFloorPage + 1)
+        webCandidatePages.append(webPage + 1)
 
-        for page in candidatePages {
-            let pageFloors = try await AppEnvironment.current.dataCenter.floors(topicID: topic.topicID.intValue, page: page)
-            if let floor = pageFloors.first(where: { $0.id == targetFloorID }) {
+        for page in webCandidatePages {
+            let rawFloorList = try await AppEnvironment.current.apiService.floors(
+                in: topic.topicID.intValue,
+                page: page,
+                postPerPage: 30
+            )
+            let floors = (rawFloorList.variables?.postList ?? []).compactMap { Floor(rawPost: $0) }
+            if let floor = floors.first(where: { $0.id == targetFloorID }) {
                 return floor
             }
         }
-        throw "Could not find floor \(targetFloorID) near page \(targetFloorPage)"
+
+        // Fallback: map web 30/page index to current app postPerPage and check DataCenter cache/network.
+        let appPPP = max(1, AppEnvironment.current.settings.postPerPage.value)
+        let mappedPage = max(1, ((webPage - 1) * 30) / appPPP + 1)
+        let fallbackFloors = try await AppEnvironment.current.dataCenter.floors(topicID: topic.topicID.intValue, page: mappedPage)
+        if let floor = fallbackFloors.first(where: { $0.id == targetFloorID }) {
+            return floor
+        }
+        throw "Could not find floor \(targetFloorID) near webPage \(webPage)"
     }
 }
 

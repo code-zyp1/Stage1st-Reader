@@ -375,13 +375,23 @@ extension DataCenter {
                         let responseString = String(data: data, encoding: .utf8),
                         let parameters = Parser.replyFloorInfo(from: responseString)
                     else {
-                        failureBlock("bad response from server.")
+                        let rawStr = String(data: data, encoding: .utf8) ?? ""
+                        let errMsg = DiscuzClient.extractDiscuzAjaxError(from: rawStr)
+                            ?? "无法获取引用内容，请确认已登录并重试"
+                        S1LogWarn("[Reply] Failed to parse quote info: \(errMsg)")
+                        failureBlock(DiscuzError.serverError(message: errMsg))
                         return
                     }
 
                     var mutableParameters = parameters
+                    if (mutableParameters["formhash"] ?? "").isEmpty, let fallbackHash = topic.formhash {
+                        mutableParameters["formhash"] = fallbackHash
+                    }
                     mutableParameters["replysubmit"] = "true"
                     mutableParameters["message"] = text
+                    if mutableParameters["noticeauthormsg"] == nil {
+                        mutableParameters["noticeauthormsg"] = String(text.prefix(100))
+                    }
 
                     strongSelf.apiManager.reply(
                         topicID: Int(truncating: topic.topicID),

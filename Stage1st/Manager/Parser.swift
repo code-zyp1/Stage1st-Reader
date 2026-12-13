@@ -76,36 +76,46 @@ enum Parser {
     }
 
     static func replyFloorInfo(from responseString: String?) -> [String: String]? {
-        guard let responseString = responseString else { return nil }
+        guard let responseString = responseString, !responseString.isEmpty else { return nil }
 
-        let pattern = "<input[^>]*name=\"([^>\"]*)\"[^>]*value=\"([^>\"]*)\""
-
-        let re = try! NSRegularExpression(pattern: pattern, options: [.anchorsMatchLines])
-        let results = re.matches(in: responseString, options: [], range: NSRange(responseString.startIndex..., in: responseString))
-
-        guard results.count > 0 else {
+        // Parse each <input ...> tag independently so attribute order, newlines, or '>' inside
+        // double-quoted noticetrimstr values never break extraction.
+        let inputTagPattern = #"<input\b(?:[^"'>]|"[^"]*"|'[^']*')*>"#
+        guard let tagRegex = try? NSRegularExpression(pattern: inputTagPattern, options: [.caseInsensitive, .dotMatchesLineSeparators]) else {
             return nil
         }
 
+        let nameRegex = try? NSRegularExpression(pattern: #"\bname\s*=\s*"([^"]*)""#, options: [.caseInsensitive])
+        let valueRegex = try? NSRegularExpression(pattern: #"\bvalue\s*=\s*"([^"]*)""#, options: [.caseInsensitive, .dotMatchesLineSeparators])
+
+        let matches = tagRegex.matches(in: responseString, options: [], range: NSRange(responseString.startIndex..., in: responseString))
         var info = [String: String]()
 
-        for result in results {
-            if
-                let keyRange = Range(result.range(at: 1), in: responseString),
-                let valueRange = Range(result.range(at: 2), in: responseString)
-            {
-                let key = responseString[keyRange]
-                let value = responseString[valueRange]
-                if key == "noticetrimstr" {
-                    info[String(key)] = String(value).aibo_stringByUnescapingFromHTML()
-                } else {
-                    info[String(key)] = String(value)
-                }
+        for match in matches {
+            guard let tagRange = Range(match.range, in: responseString) else { continue }
+            let tag = String(responseString[tagRange])
+            let tagNSRange = NSRange(tag.startIndex..., in: tag)
+
+            guard let nameMatch = nameRegex?.firstMatch(in: tag, options: [], range: tagNSRange),
+                  let nameRange = Range(nameMatch.range(at: 1), in: tag),
+                  let valueMatch = valueRegex?.firstMatch(in: tag, options: [], range: tagNSRange),
+                  let valueRange = Range(valueMatch.range(at: 1), in: tag) else {
+                continue
+            }
+
+            let key = String(tag[nameRange])
+            let rawValue = String(tag[valueRange])
+            if key == "noticetrimstr" {
+                info[key] = rawValue.aibo_stringByUnescapingFromHTML()
             } else {
-                assertionFailure()
+                info[key] = rawValue
             }
         }
 
+        guard !info.isEmpty else {
+            S1LogWarn("[Parser] replyFloorInfo extracted 0 inputs; body prefix: \(responseString.prefix(240))")
+            return nil
+        }
         return info
     }
 }

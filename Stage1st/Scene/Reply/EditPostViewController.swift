@@ -60,7 +60,7 @@ final class EditPostViewController: UIViewController {
     }
 
     private func setupNavigationBar() {
-        title = floor.indexMark == "1" ? "编辑主楼" : "编辑回复"
+        title = floor.isMainPost ? "编辑主楼" : "编辑回复"
         navigationItem.leftBarButtonItem = UIBarButtonItem(
             title: "取消",
             style: .plain,
@@ -224,7 +224,8 @@ private extension EditPostViewController {
         AppEnvironment.current.apiService.fetchEditPostInfo(
             forumID: forumID,
             topicID: topicID,
-            floorID: floor.id
+            floorID: floor.id,
+            isMainPost: floor.isMainPost
         ) { [weak self] result in
             guard let self = self else { return }
             DispatchQueue.main.async {
@@ -236,12 +237,13 @@ private extension EditPostViewController {
                     self.loadingContainer.isHidden = true
                     self.textView.isHidden = false
                     self.textView.text = info.content
-                    if let subject = info.subject {
+                    if info.isMainPost {
                         self.title = "编辑主楼"
-                        self.subjectField.text = subject
+                        self.subjectField.text = info.subject ?? self.topic.title ?? ""
                         self.subjectContainerHeightConstraint?.update(offset: 48)
                     } else {
                         self.title = "编辑回复"
+                        self.subjectField.text = nil
                         self.subjectContainerHeightConstraint?.update(offset: 0)
                     }
                     self.saveBarButtonItem.isEnabled = true
@@ -279,7 +281,7 @@ private extension EditPostViewController {
         }
 
         let editedSubject: String?
-        if info.subject != nil {
+        if info.isMainPost {
             let trimmedSubject = (subjectField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             if trimmedSubject.isEmpty {
                 Toast.shared.post(message: "主楼标题不能为空", duration: .second(1.8))

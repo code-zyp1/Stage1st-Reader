@@ -23,6 +23,10 @@ public struct Floor: Codable {
         return attachments.filter { (key, value) in !inlinedAttachmentIDs.contains(key) }
     }
 
+    public var isMainPost: Bool {
+        return indexMark == "1" || indexMark == "楼主"
+    }
+
     public init(id: Int, author: User) {
         self.id = id
         self.author = author

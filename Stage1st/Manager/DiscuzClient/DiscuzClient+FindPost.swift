@@ -44,12 +44,18 @@ public extension DiscuzClient {
                     return
                 }
 
-                // Fallback: extract canonical thread URL from redirected HTML if present.
-                if let canonicalURL = S1Global.regexExtract(
+                // Fallback: extract canonical thread URL (scoped to originalTID when known) from redirected HTML.
+                let canonicalPattern: String
+                if let tidStr = originalTIDString, !tidStr.isEmpty {
+                    canonicalPattern = #"thread-\#(tidStr)-([0-9]+)-[0-9]+\.html"#
+                } else {
+                    canonicalPattern = #"rel=["']canonical["'][^>]*href=["'][^"']*(thread-[0-9]+-[0-9]+-[0-9]+\.html)"#
+                }
+                if let matched = S1Global.regexExtract(
                     from: response.bodyText,
-                    withPattern: #"thread-([0-9]+)-([0-9]+)-[0-9]+\.html"#,
-                    andColums: [0]
-                )?.first, let topic = Parser.extractTopic(from: canonicalURL) {
+                    withPattern: canonicalPattern,
+                    andColums: [originalTIDString != nil ? 0 : 1]
+                )?.first, let topic = Parser.extractTopic(from: matched) {
                     if topic.locateFloorIDTag == nil, let pid = originalPID, !pid.isEmpty {
                         topic.locateFloorIDTag = "pid\(pid)"
                     }

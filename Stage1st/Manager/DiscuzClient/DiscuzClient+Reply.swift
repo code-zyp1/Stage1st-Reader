@@ -18,6 +18,7 @@ public struct PostEditInfo {
     public let forumID: Int
     public let topicID: Int
     public let floorID: Int
+    public let isMainPost: Bool
     public let formhash: String
     public let posttime: String
     public let subject: String?
@@ -220,7 +221,17 @@ public extension DiscuzClient {
         }
 
         return WebKitBridgeTransport.shared.fetchText(urlString: urlString, method: "POST", formParameters: stringParams) { result in
-            completion(result.map { _ in () })
+            switch result {
+            case let .success(response):
+                if let errorMsg = DiscuzClient.extractDiscuzAjaxError(from: response.bodyText) {
+                    S1LogWarn("[Reply] Server rejected reply: \(errorMsg)")
+                    completion(.failure(DiscuzError.serverError(message: errorMsg)))
+                    return
+                }
+                completion(.success(()))
+            case let .failure(error):
+                completion(.failure(error))
+            }
         }
     }
 
@@ -260,8 +271,36 @@ public extension DiscuzClient {
         }
 
         return WebKitBridgeTransport.shared.fetchText(urlString: urlString, method: "POST", formParameters: bodyParameters) { result in
-            completion(result.map { _ in () })
+            switch result {
+            case let .success(response):
+                if let errorMsg = DiscuzClient.extractDiscuzAjaxError(from: response.bodyText) {
+                    S1LogWarn("[QuickReply] Server rejected reply: \(errorMsg)")
+                    completion(.failure(DiscuzError.serverError(message: errorMsg)))
+                    return
+                }
+                completion(.success(()))
+            case let .failure(error):
+                completion(.failure(error))
+            }
         }
+    }
+
+    static func extractDiscuzAjaxError(from body: String) -> String? {
+        if body.contains("succeedhandle_") || body.contains("post_reply_succeed") {
+            return nil
+        }
+        if let regex = try? NSRegularExpression(pattern: #"errorhandle_\w*\('([^']+)'"#, options: []),
+           let match = regex.firstMatch(in: body, options: [], range: NSRange(body.startIndex..., in: body)),
+           let range = Range(match.range(at: 1), in: body) {
+            return String(body[range])
+        }
+        if body.contains("alert_error") || body.contains("messagetext") {
+            let summary = WAFDetector.plainTextSummary(from: body, maxLength: 120)
+            if !summary.isEmpty {
+                return summary
+            }
+        }
+        return nil
     }
 
     @discardableResult
@@ -269,6 +308,7 @@ public extension DiscuzClient {
         forumID: Int,
         topicID: Int,
         floorID: Int,
+        isMainPost: Bool,
         completion: @escaping (Result<PostEditInfo, Error>) -> Void
     ) -> CancellableRequest {
         let urlString = generateURLString(
@@ -324,10 +364,10 @@ public extension DiscuzClient {
 
                 let rawSubject = firstCapture(#"<input[^>]*name=["']subject["'][^>]*value=["']([^"']*)["']"#)
                     ?? firstCapture(#"<input[^>]*value=["']([^"']*)["'][^>]*name=["']subject["']"#)
-                let subject = rawSubject?.aibo_stringByUnescapingFromHTML()
+                let subject = isMainPost ? (rawSubject?.aibo_stringByUnescapingFromHTML() ?? "") : nil
 
                 var selectedTypeID: String?
-                if let typeSelect = firstCapture(#"<select[^>]*name=["']typeid["'][^>]*>([\s\S]*?)</select>"#) {
+                if isMainPost, let typeSelect = firstCapture(#"<select[^>]*name=["']typeid["'][^>]*>([\s\S]*?)</select>"#) {
                     if let regex = try? NSRegularExpression(pattern: #"<option[^>]*value=["']([^"']+)["'][^>]*selected"#, options: [.caseInsensitive]),
                        let match = regex.firstMatch(in: typeSelect, options: [], range: NSRange(typeSelect.startIndex..., in: typeSelect)),
                        let range = Range(match.range(at: 1), in: typeSelect) {
@@ -340,14 +380,16 @@ public extension DiscuzClient {
                 }
 
                 var selectedReadPerm: String?
-                if let permSelect = firstCapture(#"<select[^>]*name=["']readperm["'][^>]*>([\s\S]*?)</select>"#) {
-                    if let regex = try? NSRegularExpression(pattern: #"<option[^>]*value=["']([^"']+)["'][^>]*selected"#, options: [.caseInsensitive]),
-                       let match = regex.firstMatch(in: permSelect, options: [], range: NSRange(permSelect.startIndex..., in: permSelect)),
-                       let range = Range(match.range(at: 1), in: permSelect) {
-                        selectedReadPerm = String(permSelect[range])
+                if isMainPost {
+                    if let permSelect = firstCapture(#"<select[^>]*name=["']readperm["'][^>]*>([\s\S]*?)</select>"#) {
+                        if let regex = try? NSRegularExpression(pattern: #"<option[^>]*value=["']([^"']+)["'][^>]*selected"#, options: [.caseInsensitive]),
+                           let match = regex.firstMatch(in: permSelect, options: [], range: NSRange(permSelect.startIndex..., in: permSelect)),
+                           let range = Range(match.range(at: 1), in: permSelect) {
+                            selectedReadPerm = String(permSelect[range])
+                        }
+                    } else {
+                        selectedReadPerm = firstCapture(#"<input[^>]*name=["']readperm["'][^>]*value=["']([^"']*)["']"#)
                     }
-                } else {
-                    selectedReadPerm = firstCapture(#"<input[^>]*name=["']readperm["'][^>]*value=["']([^"']*)["']"#)
                 }
 
                 var uploadContext: ReplyUploadContext?
@@ -361,6 +403,7 @@ public extension DiscuzClient {
                     forumID: forumID,
                     topicID: topicID,
                     floorID: floorID,
+                    isMainPost: isMainPost,
                     formhash: formhash,
                     posttime: posttime,
                     subject: subject,
@@ -406,14 +449,16 @@ public extension DiscuzClient {
             "message": editedContent
         ]
 
-        if let subject = editedSubject ?? info.subject {
-            bodyParameters["subject"] = subject
-        }
-        if let typeID = info.typeID, !typeID.isEmpty {
-            bodyParameters["typeid"] = typeID
-        }
-        if let readPerm = info.readPerm, !readPerm.isEmpty {
-            bodyParameters["readperm"] = readPerm
+        if info.isMainPost {
+            if let subject = editedSubject ?? info.subject {
+                bodyParameters["subject"] = subject
+            }
+            if let typeID = info.typeID, !typeID.isEmpty {
+                bodyParameters["typeid"] = typeID
+            }
+            if let readPerm = info.readPerm, !readPerm.isEmpty {
+                bodyParameters["readperm"] = readPerm
+            }
         }
 
         let initialAttachIDs = Set(DiscuzClient.extractAttachedImageIDs(from: info.content))

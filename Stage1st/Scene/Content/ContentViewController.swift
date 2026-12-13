@@ -141,6 +141,7 @@ final class ContentViewController: UIViewController, ImagePresenter, UserPresent
 
         // WebView
         webView.navigationDelegate = self
+        webView.uiDelegate = self
         webView.scrollView.backgroundColor = .clear
         webView.scrollView.decelerationRate = UIScrollView.DecelerationRate.normal
         webView.isOpaque = false
@@ -759,7 +760,7 @@ extension ContentViewController {
         if let currentUsername = settings.currentUsername.value,
            !currentUsername.isEmpty,
            floor.author.name == currentUsername {
-            floorActionController.addAction(UIAlertAction(title: floor.indexMark == "1" ? "编辑主楼" : "编辑", style: .default, handler: { [weak self] _ in
+            floorActionController.addAction(UIAlertAction(title: floor.isMainPost ? "编辑主楼" : "编辑", style: .default, handler: { [weak self] _ in
                 guard let strongSelf = self else { return }
                 guard strongSelf.viewModel.topic.fID != nil else {
                     strongSelf._alertRefresh()
@@ -905,6 +906,25 @@ extension ContentViewController: WKNavigationDelegate {
             return
         }
 
+        S1LogDebug("[ContentVC] Intercepted link tap: \(url.absoluteString)")
+        handleTappedURL(url)
+        decisionHandler(.cancel)
+    }
+}
+
+extension ContentViewController: WKUIDelegate {
+    func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+        // Discuz quote links carry target="_blank", which triggers createWebViewWith when targetFrame == nil.
+        if let url = navigationAction.request.url {
+            S1LogDebug("[ContentVC] Intercepted target=_blank link: \(url.absoluteString)")
+            handleTappedURL(url)
+        }
+        return nil
+    }
+}
+
+private extension ContentViewController {
+    func handleTappedURL(_ url: URL) {
         // Image URL opened in image Viewer
         let lowerURL = url.absoluteString.lowercased()
         if lowerURL.hasSuffix(".jpg") || lowerURL.hasSuffix(".jpeg") || lowerURL.hasSuffix(".gif") || lowerURL.hasSuffix(".png") || lowerURL.hasSuffix(".webp") {
@@ -913,7 +933,6 @@ extension ContentViewController: WKNavigationDelegate {
                 "source": "Content",
             ])
             showImageViewController(transitionSource: .offScreen, imageURL: url)
-            decisionHandler(.cancel)
             return
         }
 
@@ -930,7 +949,6 @@ extension ContentViewController: WKNavigationDelegate {
                         "source": "Content",
                     ])
                     showQuoteFloorViewController(quoteLinkURL: forumURL.absoluteString, centerFloorID: pid)
-                    decisionHandler(.cancel)
                     return
                 }
 
@@ -953,7 +971,6 @@ extension ContentViewController: WKNavigationDelegate {
                         }
                     }
                 }
-                decisionHandler(.cancel)
                 return
             }
 
@@ -973,7 +990,6 @@ extension ContentViewController: WKNavigationDelegate {
                     "source": "Content",
                 ])
                 showContentViewController(topic: topic)
-                decisionHandler(.cancel)
                 return
             }
         }
@@ -994,8 +1010,6 @@ extension ContentViewController: WKNavigationDelegate {
         present(alertViewController, animated: true, completion: nil)
 
         S1LogWarn("No case match for url: \(url), fallback to asking for open link.")
-        decisionHandler(.cancel)
-        return
     }
 }
 

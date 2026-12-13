@@ -185,14 +185,17 @@ public extension DiscuzClient {
     func floors(
         in topicID: Int,
         page: Int,
+        postPerPage: Int? = nil,
         completion: @escaping (Result<RawFloorList, Error>) -> Void
     ) -> CancellableRequest {
-        return fetchFloors(in: topicID, page: page, apiVersion: 4, allowFallbackToV1: true, completion: completion)
+        let ppp = postPerPage ?? AppEnvironment.current.settings.postPerPage.value
+        return fetchFloors(in: topicID, page: page, postPerPage: ppp, apiVersion: 4, allowFallbackToV1: true, completion: completion)
     }
 
     private func fetchFloors(
         in topicID: Int,
         page: Int,
+        postPerPage: Int,
         apiVersion: Int,
         allowFallbackToV1: Bool,
         completion: @escaping (Result<RawFloorList, Error>) -> Void
@@ -200,7 +203,7 @@ public extension DiscuzClient {
         let parameters: Parameters = [
             "module": "viewthread",
             "version": apiVersion,
-            "ppp": AppEnvironment.current.settings.postPerPage.value,
+            "ppp": postPerPage,
             "tid": topicID,
             "page": page,
         ]
@@ -225,7 +228,7 @@ public extension DiscuzClient {
 
                     if postCount == 0, allowFallbackToV1, let self = self {
                         S1LogInfo("[Floors] version=4 returned 0 posts for tid=\(topicID); retrying with version=1")
-                        _ = self.fetchFloors(in: topicID, page: page, apiVersion: 1, allowFallbackToV1: false, completion: completion)
+                        _ = self.fetchFloors(in: topicID, page: page, postPerPage: postPerPage, apiVersion: 1, allowFallbackToV1: false, completion: completion)
                         return
                     }
 
@@ -233,7 +236,7 @@ public extension DiscuzClient {
                 } catch {
                     S1LogWarn("[Floors] Decode failed (v\(apiVersion)): \(error), body prefix: \(response.bodyText.prefix(240))")
                     if allowFallbackToV1, let self = self {
-                        _ = self.fetchFloors(in: topicID, page: page, apiVersion: 1, allowFallbackToV1: false, completion: completion)
+                        _ = self.fetchFloors(in: topicID, page: page, postPerPage: postPerPage, apiVersion: 1, allowFallbackToV1: false, completion: completion)
                         return
                     }
                     completion(.failure(error))
@@ -242,7 +245,7 @@ public extension DiscuzClient {
                 if allowFallbackToV1, let self = self,
                    case DiscuzError.serverError(_) = error {
                     S1LogInfo("[Floors] version=4 failed (\(error)) for tid=\(topicID); retrying with version=1")
-                    _ = self.fetchFloors(in: topicID, page: page, apiVersion: 1, allowFallbackToV1: false, completion: completion)
+                    _ = self.fetchFloors(in: topicID, page: page, postPerPage: postPerPage, apiVersion: 1, allowFallbackToV1: false, completion: completion)
                     return
                 }
                 completion(.failure(error))
@@ -250,9 +253,9 @@ public extension DiscuzClient {
         }
     }
 
-    func floors(in topicID: Int, page: Int) async throws -> RawFloorList {
+    func floors(in topicID: Int, page: Int, postPerPage: Int? = nil) async throws -> RawFloorList {
         return try await withCheckedThrowingContinuation { continuation in
-            floors(in: topicID, page: page) { result in continuation.resume(with: result) }
+            floors(in: topicID, page: page, postPerPage: postPerPage) { result in continuation.resume(with: result) }
         }
     }
 }
