@@ -304,6 +304,81 @@ public extension DiscuzClient {
     }
 
     @discardableResult
+    func votePoll(
+        topicID: Int,
+        forumID: Int?,
+        formhash: String,
+        optionIDs: [String],
+        completion: @escaping (Result<Void, Error>) -> Void
+    ) -> CancellableRequest {
+        var urlParameters: Parameters = [
+            "mod": "misc",
+            "action": "votepoll",
+            "pollsubmit": "yes",
+            "quickforward": "yes",
+            "inajax": 1,
+            "tid": topicID,
+        ]
+        if let forumID = forumID, forumID > 0 {
+            urlParameters["fid"] = forumID
+        }
+
+        let urlString = generateURLString(baseURL() + "/forum.php", parameters: urlParameters)
+        var pairs: [(String, String)] = [
+            ("formhash", formhash),
+            ("tid", "\(topicID)"),
+        ]
+        if let forumID = forumID, forumID > 0 {
+            pairs.append(("fid", "\(forumID)"))
+        }
+        for optionID in optionIDs {
+            pairs.append(("pollanswers[]", optionID))
+        }
+
+        return WebKitBridgeTransport.shared.fetchText(
+            urlString: urlString,
+            method: "POST",
+            formPairs: pairs
+        ) { result in
+            switch result {
+            case let .success(response):
+                if let errMsg = DiscuzClient.extractVoteAjaxError(from: response.bodyText) {
+                    S1LogWarn("[Poll] Server rejected vote tid=\(topicID): \(errMsg)")
+                    completion(.failure(DiscuzError.serverError(message: errMsg)))
+                    return
+                }
+                S1LogInfo("[Poll] Vote succeeded tid=\(topicID) options=\(optionIDs)")
+                completion(.success(()))
+            case let .failure(error):
+                completion(.failure(error))
+            }
+        }
+    }
+
+    static func extractVoteAjaxError(from body: String) -> String? {
+        if body.contains("succeedhandle_") ||
+            body.contains("alert_right") ||
+            body.contains("投票已经提交") ||
+            body.contains("感谢您的参与") ||
+            body.contains("location.href") {
+            return nil
+        }
+        if let regex = try? NSRegularExpression(pattern: #"errorhandle_\w*\('([^']+)'"#, options: []),
+           let match = regex.firstMatch(in: body, options: [], range: NSRange(body.startIndex..., in: body)),
+           let range = Range(match.range(at: 1), in: body) {
+            return String(body[range])
+        }
+        if body.contains("alert_error") || body.contains("抱歉") {
+            let summary = WAFDetector.plainTextSummary(from: body, maxLength: 120)
+            if !summary.isEmpty {
+                return summary
+            }
+            return "投票失败，请确认登录状态后重试"
+        }
+        return nil
+    }
+
+    @discardableResult
     func fetchEditPostInfo(
         forumID: Int,
         topicID: Int,

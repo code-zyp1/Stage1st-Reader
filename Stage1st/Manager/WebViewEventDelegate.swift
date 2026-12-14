@@ -54,6 +54,13 @@ class GeneralScriptMessageHandler: NSObject, WKScriptMessageHandler {
                 return
             }
             delegate?.generalScriptMessageHandler(self, showImageWith: imageID, imageURLString: imageURLString)
+        case "vote":
+            guard let rawOptionIDs = messageDictionary["optionIDs"] as? [Any] else {
+                S1LogError("unexpected vote message format: \(messageDictionary)")
+                return
+            }
+            let optionIDs = rawOptionIDs.map { "\($0)" }.filter { !$0.isEmpty }
+            delegate?.generalScriptMessageHandler(self, votePollWith: optionIDs)
         default:
             S1LogWarn("[WebView] unexpected type: \(type)")
             delegate?.generalScriptMessageHandler(self, handleUnkonwnEventWith: messageDictionary)
@@ -69,6 +76,7 @@ protocol WebViewEventDelegate: class {
     func generalScriptMessageHandler(_ scriptMessageHandler: GeneralScriptMessageHandler, actionButtonTappedFor floorID: Int)
     func generalScriptMessageHandler(_ scriptMessageHandler: GeneralScriptMessageHandler, showUserProfileWith userID: Int)
     func generalScriptMessageHandler(_ scriptMessageHandler: GeneralScriptMessageHandler, showImageWith imageID: String, imageURLString: String)
+    func generalScriptMessageHandler(_ scriptMessageHandler: GeneralScriptMessageHandler, votePollWith optionIDs: [String])
     func generalScriptMessageHandler(_ scriptMessageHandler: GeneralScriptMessageHandler, handleUnkonwnEventWith messageDictionary: [String: Any])
 }
 
@@ -79,6 +87,7 @@ extension WebViewEventDelegate {
     func generalScriptMessageHandler(_: GeneralScriptMessageHandler, actionButtonTappedFor _: Int) {}
     func generalScriptMessageHandler(_: GeneralScriptMessageHandler, showUserProfileWith _: Int) {}
     func generalScriptMessageHandler(_: GeneralScriptMessageHandler, showImageWith _: String, imageURLString _: String) {}
+    func generalScriptMessageHandler(_: GeneralScriptMessageHandler, votePollWith _: [String]) {}
     func generalScriptMessageHandler(_: GeneralScriptMessageHandler, handleUnkonwnEventWith _: [String: Any]) {}
 }
 

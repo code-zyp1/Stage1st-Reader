@@ -9,6 +9,61 @@
 import Foundation
 import Html
 
+public struct FloorPoll: Codable {
+    public struct Option: Codable {
+        public let id: String
+        public let title: String
+        public let votes: Int
+        public let percent: String
+        public let color: String?
+    }
+
+    public let options: [Option]
+    public let isMultiple: Bool
+    public let maxChoices: Int
+    public let votersCount: Int
+    public let isResultVisible: Bool
+    public let allowVote: Bool
+    public let expirationTimestamp: Int
+
+    public var isExpired: Bool {
+        return expirationTimestamp > 0 && Date().timeIntervalSince1970 >= Double(expirationTimestamp)
+    }
+
+    public var canVote: Bool {
+        return allowVote && !isExpired
+    }
+
+    init?(rawPoll: RawFloorList.Variables.SpecialPoll) {
+        let mappedOptions: [Option] = rawPoll.options.compactMap { rawOption in
+            let id = rawOption.pollOptionID.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !id.isEmpty else { return nil }
+            let cleanTitle = rawOption.pollOption.aibo_stringByUnescapingFromHTML()
+            let cleanVotes = Int(rawOption.votes) ?? 0
+            let cleanPercent = rawOption.percent.trimmingCharacters(in: .whitespacesAndNewlines)
+            return Option(
+                id: id,
+                title: cleanTitle,
+                votes: cleanVotes,
+                percent: cleanPercent.isEmpty ? "0" : cleanPercent,
+                color: rawOption.color?.trimmingCharacters(in: .whitespacesAndNewlines)
+            )
+        }
+        guard !mappedOptions.isEmpty else { return nil }
+
+        let parsedMax = Int(rawPoll.maxChoices) ?? 1
+        let multipleFlag = rawPoll.multiple == "1" || rawPoll.multiple.lowercased() == "true" || parsedMax > 1
+        self.options = mappedOptions
+        self.isMultiple = multipleFlag
+        self.maxChoices = max(parsedMax, 1)
+        self.votersCount = Int(rawPoll.votersCount) ?? 0
+        // In Discuz mobile API, visiblepoll == "0" means results are visible, "1" means hidden until voted.
+        self.isResultVisible = (rawPoll.visiblePoll != "1" && rawPoll.visiblePoll.lowercased() != "true")
+        self.allowVote = (rawPoll.allowVote == "1" || rawPoll.allowVote.lowercased() == "true")
+        self.expirationTimestamp = Int(rawPoll.expirations) ?? 0
+    }
+}
+
 public struct Floor: Codable {
     public let id: Int
     public let author: User
@@ -18,6 +73,7 @@ public struct Floor: Codable {
     public var content: String = ""
     public var attachments: [String: URL] = [:]
     public var inlinedAttachmentIDs: [String] = []
+    public var poll: FloorPoll?
 
     public var floatingAttachments: [String: URL] {
         return attachments.filter { (key, value) in !inlinedAttachmentIDs.contains(key) }

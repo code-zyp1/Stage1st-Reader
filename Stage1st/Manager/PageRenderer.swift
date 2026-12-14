@@ -355,13 +355,161 @@ extension PageRenderer {
             }
         }
 
+        func escapePollHTML(_ text: String) -> String {
+            return text
+                .replacingOccurrences(of: "&", with: "&amp;")
+                .replacingOccurrences(of: "<", with: "&lt;")
+                .replacingOccurrences(of: ">", with: "&gt;")
+                .replacingOccurrences(of: "\"", with: "&quot;")
+                .replacingOccurrences(of: "'", with: "&#39;")
+        }
+
+        func sanitizePollColor(_ raw: String?) -> String {
+            guard let raw = raw?.trimmingCharacters(in: CharacterSet(charactersIn: "# ").union(.whitespacesAndNewlines)),
+                  raw.count == 6,
+                  raw.range(of: "^[0-9A-Fa-f]{6}$", options: .regularExpression) != nil else {
+                return "#5B8FF9"
+            }
+            return "#\(raw)"
+        }
+
+        func renderPollHTML(for poll: FloorPoll?) -> String? {
+            guard let poll = poll, !poll.options.isEmpty else { return nil }
+
+            let modeText = poll.maxChoices > 1 ? "多选（最多 \(poll.maxChoices) 项）" : "单选"
+            var metaParts = [modeText, "共 \(poll.votersCount) 人参与"]
+            if poll.isExpired {
+                metaParts.append("已结束")
+            } else if poll.expirationTimestamp > 0 {
+                let remain = Int(Double(poll.expirationTimestamp) - Date().timeIntervalSince1970)
+                if remain > 86400 {
+                    metaParts.append("剩余 \(remain / 86400) 天")
+                } else if remain > 3600 {
+                    metaParts.append("剩余 \(remain / 3600) 小时")
+                } else if remain > 0 {
+                    metaParts.append("即将截止")
+                }
+            }
+            if !poll.isResultVisible {
+                metaParts.append("投票后可见")
+            }
+
+            var html = "<div class=\"s1-poll\" data-max-choices=\"\(poll.maxChoices)\">"
+            html += "<div class=\"s1-poll-header\">"
+            html += "<span class=\"s1-poll-title\">投票</span>"
+            html += "<span class=\"s1-poll-meta\">\(escapePollHTML(metaParts.joined(separator: " · ")))</span>"
+            html += "</div>"
+
+            let checkClass = poll.maxChoices > 1 ? "s1-poll-check" : "s1-poll-check radio"
+            for (idx, option) in poll.options.enumerated() {
+                let escapedID = escapePollHTML(option.id)
+                let escapedTitle = escapePollHTML(option.title)
+                let rowClass = poll.canVote ? "s1-poll-option votable" : "s1-poll-option"
+                let onClickAttr = poll.canVote ? " onclick=\"window.s1TogglePollOption(this, \(poll.maxChoices))\"" : ""
+
+                html += "<div class=\"\(rowClass)\" data-option-id=\"\(escapedID)\"\(onClickAttr)>"
+                html += "<div class=\"s1-poll-row\">"
+                html += "<div class=\"s1-poll-left\">"
+                if poll.canVote {
+                    html += "<span class=\"\(checkClass)\"></span>"
+                }
+                html += "<span class=\"s1-poll-label\">\(idx + 1). \(escapedTitle)</span>"
+                html += "</div>"
+                if poll.isResultVisible {
+                    let statText = "\(option.percent)% (\(option.votes))"
+                    html += "<span class=\"s1-poll-stat\">\(escapePollHTML(statText))</span>"
+                }
+                html += "</div>"
+
+                if poll.isResultVisible {
+                    let rawPct = Double(option.percent) ?? 0.0
+                    let clampedPct = min(max(rawPct, 0.0), 100.0)
+                    let barColor = sanitizePollColor(option.color)
+                    html += "<div class=\"pbg\"><div class=\"pbr\" style=\"width: \(String(format: "%.2f", clampedPct))%; background-color: \(barColor);\"></div></div>"
+                }
+                html += "</div>"
+            }
+
+            html += "<div class=\"s1-poll-footer\">"
+            if poll.canVote {
+                html += "<div class=\"s1-poll-submit\" onclick=\"window.s1SubmitPoll(this)\">提交投票</div>"
+                let hintDefault = poll.maxChoices > 1 ? "点击选项选择（最多 \(poll.maxChoices) 项）" : "点击选项后提交投票"
+                html += "<div class=\"s1-poll-hint\">\(hintDefault)</div>"
+            } else if poll.isExpired {
+                html += "<div class=\"s1-poll-hint\">此投票已结束</div>"
+            } else if AppEnvironment.current.settings.currentUsername.value == nil {
+                html += "<div class=\"s1-poll-hint\">登录后可参与投票</div>"
+            } else {
+                html += "<div class=\"s1-poll-hint\">您已参与投票或暂无投票权限</div>"
+            }
+            html += "</div>"
+
+            if poll.canVote {
+                html += """
+                <script>
+                window.s1TogglePollOption = function(el, maxChoices) {
+                    var box = el.closest('.s1-poll');
+                    if (!box) { return; }
+                    var hint = box.querySelector('.s1-poll-hint');
+                    if (maxChoices <= 1) {
+                        var all = box.querySelectorAll('.s1-poll-option.selected');
+                        for (var i = 0; i < all.length; i++) {
+                            if (all[i] !== el) { all[i].classList.remove('selected'); }
+                        }
+                        el.classList.toggle('selected');
+                    } else {
+                        if (el.classList.contains('selected')) {
+                            el.classList.remove('selected');
+                        } else {
+                            var selectedCount = box.querySelectorAll('.s1-poll-option.selected').length;
+                            if (selectedCount >= maxChoices) {
+                                if (hint) { hint.textContent = '最多只能选择 ' + maxChoices + ' 项'; }
+                                return;
+                            }
+                            el.classList.add('selected');
+                        }
+                    }
+                    var count = box.querySelectorAll('.s1-poll-option.selected').length;
+                    if (hint) {
+                        hint.textContent = count > 0
+                            ? ('已选 ' + count + ' 项' + (maxChoices > 1 ? ' / 最多 ' + maxChoices + ' 项' : ''))
+                            : (maxChoices > 1 ? ('点击选项选择（最多 ' + maxChoices + ' 项）') : '点击选项后提交投票');
+                    }
+                };
+                window.s1SubmitPoll = function(btn) {
+                    if (btn.classList.contains('disabled')) { return; }
+                    var box = btn.closest('.s1-poll');
+                    if (!box) { return; }
+                    var selected = box.querySelectorAll('.s1-poll-option.selected');
+                    var ids = [];
+                    for (var i = 0; i < selected.length; i++) {
+                        var oid = selected[i].getAttribute('data-option-id');
+                        if (oid) { ids.push(oid); }
+                    }
+                    var hint = box.querySelector('.s1-poll-hint');
+                    if (ids.length === 0) {
+                        if (hint) { hint.textContent = '请先选择至少一个投票选项'; }
+                        return;
+                    }
+                    btn.classList.add('disabled');
+                    btn.textContent = '提交中...';
+                    window.webkit.messageHandlers.stage1st.postMessage({ type: 'vote', optionIDs: ids });
+                };
+                </script>
+                """
+            }
+
+            html += "</div>"
+            return html
+        }
+
         return [
             "index-mark": processIndexMark(indexMark: floor.indexMark),
             "author-ID": floor.author.id,
             "author-name": processAuthor(floor: floor),
             "post-time": floor.creationDate?.s1_gracefulDateTimeString() ?? "无日期",
             "ID": "\(floor.id)",
-            "poll": nil,
+            "poll": renderPollHTML(for: floor.poll),
             "content": userIsBlocked(with: floor.author.id) ? "<td class=\"t_f\"><div class=\"s1-alert\">该用户已被您屏蔽</i></td>" : processContent(content: floor.content),
             "attachments": processAttachments(attachmentImageURLs: floor.floatingAttachments),
             "is-first": isFirstInPage,

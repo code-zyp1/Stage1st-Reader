@@ -1034,6 +1034,33 @@ extension ContentViewController: WebViewEventDelegate {
     func generalScriptMessageHandler(_: GeneralScriptMessageHandler, actionButtonTappedFor floorID: Int) {
         actionButtonTapped(for: floorID)
     }
+
+    func generalScriptMessageHandler(_: GeneralScriptMessageHandler, votePollWith optionIDs: [String]) {
+        guard !optionIDs.isEmpty else {
+            hintHUD.show(message: "请先选择至少一个投票选项")
+            hintHUD.hide(delay: 1.5)
+            return
+        }
+
+        hintHUD.showLoadingIndicator()
+        viewModel.votePoll(optionIDs: optionIDs) { [weak self] result in
+            guard let strongSelf = self else { return }
+            DispatchQueue.main.async {
+                switch result {
+                case .success:
+                    strongSelf.hintHUD.show(message: "投票成功")
+                    strongSelf.hintHUD.hide(delay: 1.5)
+                    strongSelf.viewModel.dataCenter.removePrecachedFloors(for: strongSelf.viewModel.topic, with: 1)
+                    strongSelf.refreshCurrentPage(forceUpdate: true, scrollType: .restorePosition)
+                case let .failure(error):
+                    strongSelf.hintHUD.show(message: error.localizedDescription)
+                    strongSelf.hintHUD.hide(delay: 2.2)
+                    let resetScript = "var btns = document.querySelectorAll('.s1-poll-submit'); for (var i = 0; i < btns.length; i++) { btns[i].classList.remove('disabled'); btns[i].textContent = '提交投票'; }"
+                    strongSelf.webView.evaluateJavaScript(resetScript, completionHandler: nil)
+                }
+            }
+        }
+    }
 }
 
 extension ContentViewController {

@@ -154,6 +154,7 @@ final class WebKitBridgeTransport: NSObject {
         urlString: String,
         method: String = "GET",
         formParameters: [String: String]? = nil,
+        formPairs: [(String, String)]? = nil,
         completion: @escaping (Result<WebKitHTTPResponse, Error>) -> Void
     ) -> WebKitBridgeTask {
         let task = WebKitBridgeTask()
@@ -163,6 +164,7 @@ final class WebKitBridgeTransport: NSObject {
                 urlString: urlString,
                 method: method,
                 formParameters: formParameters,
+                formPairs: formPairs,
                 multipartPayload: nil,
                 responseMode: "text",
                 didPromptWAF: false,
@@ -186,6 +188,7 @@ final class WebKitBridgeTransport: NSObject {
                 urlString: urlString,
                 method: "GET",
                 formParameters: nil,
+                formPairs: nil,
                 multipartPayload: nil,
                 responseMode: "binary",
                 didPromptWAF: false,
@@ -221,6 +224,7 @@ final class WebKitBridgeTransport: NSObject {
                 urlString: urlString,
                 method: "POST",
                 formParameters: nil,
+                formPairs: nil,
                 multipartPayload: payload,
                 responseMode: "text",
                 didPromptWAF: false,
@@ -239,6 +243,7 @@ final class WebKitBridgeTransport: NSObject {
         urlString: String,
         method: String,
         formParameters: [String: String]?,
+        formPairs: [(String, String)]?,
         multipartPayload: [String: Any]?,
         responseMode: String,
         didPromptWAF: Bool,
@@ -267,6 +272,7 @@ final class WebKitBridgeTransport: NSObject {
                     urlString: urlString,
                     method: method,
                     formParameters: formParameters,
+                    formPairs: formPairs,
                     multipartPayload: multipartPayload,
                     responseMode: responseMode,
                     didPromptWAF: didPromptWAF,
@@ -334,6 +340,7 @@ private extension WebKitBridgeTransport {
         urlString: String,
         method: String,
         formParameters: [String: String]?,
+        formPairs: [(String, String)]?,
         multipartPayload: [String: Any]?,
         responseMode: String,
         didPromptWAF: Bool,
@@ -349,7 +356,9 @@ private extension WebKitBridgeTransport {
             "method": method,
             "responseMode": responseMode,
         ]
-        if let formParameters = formParameters {
+        if let formPairs = formPairs {
+            payload["formPairs"] = formPairs.map { [$0.0, $0.1] }
+        } else if let formParameters = formParameters {
             payload["form"] = formParameters
         }
         if let multipartPayload = multipartPayload {
@@ -388,6 +397,7 @@ private extension WebKitBridgeTransport {
                         urlString: urlString,
                         method: method,
                         formParameters: formParameters,
+                        formPairs: formPairs,
                         multipartPayload: multipartPayload,
                         responseMode: responseMode,
                         response: response,
@@ -408,6 +418,7 @@ private extension WebKitBridgeTransport {
                                 urlString: urlString,
                                 method: method,
                                 formParameters: formParameters,
+                                formPairs: formPairs,
                                 multipartPayload: multipartPayload,
                                 responseMode: responseMode,
                                 didPromptWAF: didPromptWAF,
@@ -445,6 +456,7 @@ private extension WebKitBridgeTransport {
         urlString: String,
         method: String,
         formParameters: [String: String]?,
+        formPairs: [(String, String)]?,
         multipartPayload: [String: Any]?,
         responseMode: String,
         response: WebKitHTTPResponse,
@@ -465,6 +477,7 @@ private extension WebKitBridgeTransport {
                         urlString: urlString,
                         method: method,
                         formParameters: formParameters,
+                        formPairs: formPairs,
                         multipartPayload: multipartPayload,
                         responseMode: responseMode,
                         didPromptWAF: true,
@@ -487,6 +500,7 @@ private extension WebKitBridgeTransport {
                     urlString: urlString,
                     method: method,
                     formParameters: formParameters,
+                    formPairs: formPairs,
                     multipartPayload: multipartPayload,
                     responseMode: responseMode,
                     didPromptWAF: true,
@@ -519,6 +533,13 @@ private extension WebKitBridgeTransport {
                     var blob = new Blob([bytes], { type: req.multipart.mimeType || 'image/jpeg' });
                     fd.append(req.multipart.fileFieldName || 'Filedata', blob, req.multipart.fileName || 'upload.jpg');
                     opts.body = fd;
+                } else if (req.formPairs) {
+                    var pairParams = new URLSearchParams();
+                    req.formPairs.forEach(function(pair) {
+                        if (pair && pair.length >= 2) { pairParams.append(pair[0], pair[1]); }
+                    });
+                    opts.headers = { 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8' };
+                    opts.body = pairParams.toString();
                 } else if (req.form) {
                     var params = new URLSearchParams();
                     Object.keys(req.form).forEach(function(k) { params.append(k, req.form[k]); });

@@ -162,6 +162,78 @@ public struct RawFloorList: Decodable {
                 self.imageList = try? container.decode([String].self, forKey: .imageList)
             }
         }
+        public struct SpecialPoll: Decodable {
+            public struct Option: Decodable {
+                public let pollOptionID: String
+                public let pollOption: String
+                public let votes: String
+                public let width: String?
+                public let percent: String
+                public let color: String?
+
+                private enum CodingKeys: String, CodingKey {
+                    case pollOptionID = "polloptionid"
+                    case pollOption = "polloption"
+                    case votes
+                    case width
+                    case percent
+                    case color
+                }
+
+                public init(from decoder: Decoder) throws {
+                    let container = try decoder.container(keyedBy: CodingKeys.self)
+                    self.pollOptionID = container.s1FlexString(.pollOptionID)
+                    self.pollOption = container.s1FlexString(.pollOption)
+                    self.votes = container.s1FlexString(.votes, default: "0")
+                    self.width = container.s1FlexStringOptional(.width)
+                    self.percent = container.s1FlexString(.percent, default: "0")
+                    self.color = container.s1FlexStringOptional(.color)
+                }
+            }
+
+            public let options: [Option]
+            public let expirations: String
+            public let multiple: String
+            public let maxChoices: String
+            public let votersCount: String
+            public let visiblePoll: String
+            public let allowVote: String
+
+            private enum CodingKeys: String, CodingKey {
+                case pollOptions = "polloptions"
+                case expirations
+                case multiple
+                case maxChoices = "maxchoices"
+                case votersCount = "voterscount"
+                case visiblePoll = "visiblepoll"
+                case allowVote = "allowvote"
+            }
+
+            public init(from decoder: Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                if let dict = try? container.decode([String: Option].self, forKey: .pollOptions) {
+                    self.options = dict
+                        .sorted { lhs, rhs in
+                            let li = Int(lhs.key) ?? Int.max
+                            let ri = Int(rhs.key) ?? Int.max
+                            if li != ri { return li < ri }
+                            return lhs.key < rhs.key
+                        }
+                        .map { $0.value }
+                } else if let array = try? container.decode([Option].self, forKey: .pollOptions) {
+                    self.options = array
+                } else {
+                    self.options = []
+                }
+                self.expirations = container.s1FlexString(.expirations, default: "0")
+                self.multiple = container.s1FlexString(.multiple, default: "0")
+                self.maxChoices = container.s1FlexString(.maxChoices, default: "1")
+                self.votersCount = container.s1FlexString(.votersCount, default: "0")
+                self.visiblePoll = container.s1FlexString(.visiblePoll, default: "0")
+                self.allowVote = container.s1FlexString(.allowVote, default: "")
+            }
+        }
+        public let specialPoll: SpecialPoll?
         public let postList: [Post]?
 
         private enum CodingKeys: String, CodingKey {
@@ -171,6 +243,7 @@ public struct RawFloorList: Decodable {
             case formhash
             case notice
             case thread
+            case specialPoll = "special_poll"
             case postList = "postlist"
         }
 
@@ -182,6 +255,7 @@ public struct RawFloorList: Decodable {
             self.formhash = container.s1FlexStringOptional(.formhash)
             self.notice = try? container.decode(NoticeCount.self, forKey: .notice)
             self.thread = try? container.decode(Thread.self, forKey: .thread)
+            self.specialPoll = try? container.decode(SpecialPoll.self, forKey: .specialPoll)
             self.postList = try? container.decode([Post].self, forKey: .postList)
         }
     }

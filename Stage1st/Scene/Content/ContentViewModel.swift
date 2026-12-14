@@ -197,6 +197,10 @@ extension ContentViewModel {
             topic.favoriteDate = Date()
         }
     }
+
+    func votePoll(optionIDs: [String], completion: @escaping (Result<Void, Error>) -> Void) {
+        dataCenter.votePoll(topic: topic, optionIDs: optionIDs, completion: completion)
+    }
 }
 
 // MARK: - Cache Page Offset

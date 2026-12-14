@@ -250,7 +250,17 @@ extension DataCenter {
                     return
                 }
 
-                let floors = rawFloors.compactMap { Floor(rawPost: $0) }
+                let floorPoll = rawFloorList.variables?.specialPoll.flatMap { FloorPoll(rawPoll: $0) }
+                var floors = [Floor]()
+                var attachedPoll = false
+                for (index, rawPost) in rawFloors.enumerated() {
+                    guard var floor = Floor(rawPost: rawPost) else { continue }
+                    if let poll = floorPoll, !attachedPoll, (rawPost.first == "1" || (page == 1 && index == 0)) {
+                        floor.poll = poll
+                        attachedPoll = true
+                    }
+                    floors.append(floor)
+                }
 
                 guard floors.count > 0 else {
                     completion(.failure("Empty floors."))
@@ -288,7 +298,17 @@ extension DataCenter {
             throw "Empty floors."
         }
 
-        let floors = rawFloors.compactMap { Floor(rawPost: $0) }
+        let floorPoll = rawFloorList.variables?.specialPoll.flatMap { FloorPoll(rawPoll: $0) }
+        var floors = [Floor]()
+        var attachedPoll = false
+        for (index, rawPost) in rawFloors.enumerated() {
+            guard var floor = Floor(rawPost: rawPost) else { continue }
+            if let poll = floorPoll, !attachedPoll, (rawPost.first == "1" || (page == 1 && index == 0)) {
+                floor.poll = poll
+                attachedPoll = true
+            }
+            floors.append(floor)
+        }
 
         guard !floors.isEmpty else {
             throw "Failed to parse floors."
@@ -334,6 +354,26 @@ extension DataCenter {
 // MARK: Reply
 
 extension DataCenter {
+
+    func votePoll(topic: S1Topic, optionIDs: [String], completion: @escaping (Result<Void, Error>) -> Void) {
+        guard let effectiveFormhash = topic.formhash ?? formhash.value, !effectiveFormhash.isEmpty else {
+            completion(.failure(DiscuzError.serverError(message: "缺少 formhash，请先登录或刷新帖子后再投票")))
+            return
+        }
+        guard !optionIDs.isEmpty else {
+            completion(.failure(DiscuzError.serverError(message: "请至少选择一个投票选项")))
+            return
+        }
+
+        let forumID = topic.fID.map { Int(truncating: $0) }
+        apiManager.votePoll(
+            topicID: Int(truncating: topic.topicID),
+            forumID: forumID,
+            formhash: effectiveFormhash,
+            optionIDs: optionIDs,
+            completion: completion
+        )
+    }
 
     func reply(topic: S1Topic, text: String, successblock: @escaping () -> Void, failureBlock: @escaping (Error) -> Void) {
         guard let formhash = topic.formhash, let forumID = topic.fID else {
