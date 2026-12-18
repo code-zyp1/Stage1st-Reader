@@ -282,4 +282,103 @@ class DecodingTests: XCTestCase {
         let expectedAppPage = max(1, ((5 - 1) * 30) / max(1, AppEnvironment.current.settings.postPerPage.value) + 1)
         XCTAssertEqual(merged.lastViewedPage?.intValue, expectedAppPage)
     }
+
+    func testSearchDesktopTouchRedirectAndChineseQueries() throws {
+        // 1) Raw unencoded Chinese characters in Discuz search/highlight URLs
+        let chineseQueries = Parser.extractQuerys(from: "forum.php?mod=viewthread&amp;tid=2250001&amp;highlight=塞尔达+王国之泪")
+        XCTAssertEqual(chineseQueries["tid"], "2250001")
+        XCTAssertEqual(chineseQueries["highlight"], "塞尔达 王国之泪")
+
+        let chineseNextQueries = Parser.extractQuerys(from: "search.php?mod=forum&amp;searchid=98765&amp;orderby=lastpost&amp;ascdesc=desc&amp;searchsubmit=yes&amp;kw=塞尔达&amp;page=2")
+        XCTAssertEqual(chineseNextQueries["searchid"], "98765")
+        XCTAssertEqual(chineseNextQueries["page"], "2")
+
+        // 2) Desktop Discuz search HTML
+        let desktopHTML = """
+        <html><body>
+          <div class="slst mtw" id="threadlist">
+            <ul>
+              <li class="pbw" id="2250001">
+                <h3 class="xs3"><a href="thread-2250001-1-1.html" target="_blank">讨论<strong class="xi1">塞尔达</strong>新作</a></h3>
+                <p class="xg1">42 个回复 - 1024 次查看</p>
+                <p><span>2026-12-18 12:00</span> - <span><a href="space-uid-10086.html">测试用户</a></span> - <span><a href="forum-4-1.html">游戏论坛</a></span></p>
+              </li>
+            </ul>
+          </div>
+          <div class="pg"><a href="search.php?mod=forum&amp;searchid=54321&amp;kw=塞尔达&amp;page=2" class="nxt">下一页</a></div>
+        </body></html>
+        """
+        let desktopResp = WebKitHTTPResponse(
+            url: URL(string: "https://stage1st.com/2b/search.php?mod=forum&searchid=54321"),
+            statusCode: 200,
+            contentType: "text/html",
+            tengineError: "",
+            bodyText: desktopHTML,
+            binaryData: nil
+        )
+        let desktopParsed = try DiscuzClient.parseSearchResponse(desktopResp, page: 1).get()
+        XCTAssertEqual(desktopParsed.0.count, 1)
+        XCTAssertEqual(desktopParsed.0[0].topicID.intValue, 2250001)
+        XCTAssertEqual(desktopParsed.0[0].title, "讨论塞尔达新作")
+        XCTAssertEqual(desktopParsed.0[0].fID?.intValue, 4)
+        XCTAssertEqual(desktopParsed.0[0].replyCount?.intValue, 42)
+        XCTAssertEqual(desktopParsed.1, "54321")
+
+        // 3) Mobile Touch Discuz search HTML (served when iPhone WKWebView hits search.php without mobile=no)
+        let touchHTML = """
+        <html><body>
+          <div class="threadlist">
+            <h2 class="thread_tit">结果: 找到 “塞尔达” 相关内容 2 个</h2>
+            <ul>
+              <li><a href="forum.php?mod=viewthread&amp;tid=2250002&amp;highlight=塞尔达" target="_blank">手机模板<strong class="xi1">塞尔达</strong>帖子A</a></li>
+              <li><a href="forum.php?mod=viewthread&amp;tid=2250003&amp;highlight=塞尔达" target="_blank">手机模板帖子B</a></li>
+            </ul>
+          </div>
+          <div class="page"><a href="search.php?mod=forum&amp;searchid=77777&amp;page=2&amp;kw=塞尔达" class="nxt">下一页</a></div>
+        </body></html>
+        """
+        let touchResp = WebKitHTTPResponse(
+            url: URL(string: "https://stage1st.com/2b/search.php?mod=forum&searchid=77777"),
+            statusCode: 200,
+            contentType: "text/html",
+            tengineError: "",
+            bodyText: touchHTML,
+            binaryData: nil
+        )
+        let touchParsed = try DiscuzClient.parseSearchResponse(touchResp, page: 1).get()
+        XCTAssertEqual(touchParsed.0.map { $0.topicID.intValue }, [2250002, 2250003])
+        XCTAssertEqual(touchParsed.0[0].title, "手机模板塞尔达帖子A")
+        XCTAssertEqual(touchParsed.1, "77777")
+
+        // 4) Mobile Touch error box (<div class="jump_c">) must surface failure, not silent 0 results
+        let touchErrHTML = #"<html><body><div class="jump_c"><p>抱歉，您在 15 秒内只能进行一次搜索</p></div></body></html>"#
+        let touchErrResp = WebKitHTTPResponse(url: nil, statusCode: 200, contentType: "text/html", tengineError: "", bodyText: touchErrHTML, binaryData: nil)
+        switch DiscuzClient.parseSearchResponse(touchErrResp, page: 1) {
+        case .success:
+            XCTFail("Expected Touch rate-limit error to fail instead of returning empty results")
+        case let .failure(err):
+            XCTAssertTrue(err.localizedDescription.contains("15 秒"))
+        }
+
+        // 5) Genuine zero results must succeed with empty array
+        let zeroHTML = #"<html><body><div id="threadlist"><p class="emp xs2 xg2">对不起，没有找到匹配结果。</p></div></body></html>"#
+        let zeroResp = WebKitHTTPResponse(url: nil, statusCode: 200, contentType: "text/html", tengineError: "", bodyText: zeroHTML, binaryData: nil)
+        let zeroParsed = try DiscuzClient.parseSearchResponse(zeroResp, page: 1).get()
+        XCTAssertTrue(zeroParsed.0.isEmpty)
+        XCTAssertNil(zeroParsed.1)
+
+        // 6) HTML meta-refresh / JS redirect searchid & formhash extraction
+        XCTAssertEqual(
+            DiscuzClient.extractRedirectSearchID(from: #"<meta http-equiv="refresh" content="0;url=search.php?mod=forum&amp;searchid=66889&amp;kw=测试">"#),
+            "66889"
+        )
+        XCTAssertEqual(
+            DiscuzClient.extractRedirectSearchID(from: #"<script>window.location.href='search.php?mod=forum&searchid=11223&orderby=lastpost';</script>"#),
+            "11223"
+        )
+        XCTAssertEqual(
+            DiscuzClient.extractFormhash(from: #"<input type="hidden" name="formhash" value="dead1234" />"#),
+            "dead1234"
+        )
+    }
 }

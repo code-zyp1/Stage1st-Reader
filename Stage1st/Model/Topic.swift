@@ -170,8 +170,13 @@ extension S1Topic {
     }
 
     convenience init?(searchElement: Fuzi.XMLElement) {
-        let titleAnchor = searchElement.xpath(".//h3//a").first
-            ?? searchElement.xpath(".//a[contains(@href,'viewthread') or contains(@href,'thread-')]").first
+        let titleAnchor: Fuzi.XMLElement?
+        if searchElement.attributes["href"] != nil {
+            titleAnchor = searchElement
+        } else {
+            titleAnchor = searchElement.xpath(".//h3//a").first
+                ?? searchElement.xpath(".//a[contains(@href,'viewthread') or contains(@href,'thread-')]").first
+        }
 
         var resolvedTopicID: Int?
         if let idAttr = searchElement.attributes["id"]?.trimmingCharacters(in: .whitespacesAndNewlines),

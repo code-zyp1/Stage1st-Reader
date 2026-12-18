@@ -193,6 +193,7 @@ final class DebugLogViewController: UIViewController {
                     || $0.localizedCaseInsensitiveContains("WebKitBridge")
                     || $0.localizedCaseInsensitiveContains("Network")
                     || $0.localizedCaseInsensitiveContains("Upload")
+                    || $0.localizedCaseInsensitiveContains("Search")
             }
         case 2:
             matched = all.filter {

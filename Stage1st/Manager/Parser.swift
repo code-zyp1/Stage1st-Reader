@@ -70,12 +70,26 @@ enum Parser {
             cleaned = cleaned.replacingOccurrences(of: "&amp;", with: "&")
         }
 
-        guard let components = URLComponents(string: cleaned) else {
+        if let components = URLComponents(string: cleaned), let items = components.queryItems {
+            for item in items {
+                result[item.name] = item.value ?? ""
+            }
             return result
         }
 
-        for item in components.queryItems ?? [] {
-            result[item.name] = item.value
+        // Fallback for Discuz URLs containing raw unencoded non-ASCII characters (e.g. highlight=中文 or kw=中文).
+        let withoutFragment = cleaned.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? cleaned
+        guard let qIndex = withoutFragment.firstIndex(of: "?") else {
+            return result
+        }
+        let queryString = withoutFragment[withoutFragment.index(after: qIndex)...]
+        for pair in queryString.split(separator: "&") {
+            let parts = pair.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+            guard let rawKey = parts.first, !rawKey.isEmpty else { continue }
+            let key = String(rawKey).removingPercentEncoding ?? String(rawKey)
+            let rawVal = parts.count > 1 ? String(parts[1]) : ""
+            let val = rawVal.replacingOccurrences(of: "+", with: " ").removingPercentEncoding ?? rawVal
+            result[key] = val
         }
 
         return result
