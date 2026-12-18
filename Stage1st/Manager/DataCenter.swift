@@ -175,11 +175,11 @@ extension DataCenter {
 // MARK: Search
 extension DataCenter {
     func canMakeSearchRequest() -> Bool {
-        return formhash.value != nil
+        return true
     }
 
     func searchTopics(for keyword: String, completion: @escaping (Result<([S1Topic], String?), Error>) -> Void) {
-        apiManager.search(for: keyword, formhash: formhash.value!) { [weak self] (result) in
+        apiManager.search(for: keyword, formhash: formhash.value ?? "") { [weak self] (result) in
             guard let strongSelf = self else { return }
 
             switch result {

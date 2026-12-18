@@ -329,7 +329,10 @@ extension ReplyViewController: UIImagePickerControllerDelegate, UINavigationCont
     }
 
     private func uploadSelectedImages(_ images: [UIImage]) {
-        guard !images.isEmpty else { return }
+        guard !images.isEmpty else {
+            Toast.shared.post(message: "无法读取所选图片，请重试", duration: .second(2.2))
+            return
+        }
         guard let forumID = viewModel.topic.fID?.intValue else {
             Toast.shared.post(message: "缺少版块 ID，无法上传", duration: .second(2.0))
             return
@@ -340,7 +343,7 @@ extension ReplyViewController: UIImagePickerControllerDelegate, UINavigationCont
         Toast.shared.post(message: "正在准备上传…", duration: .forever)
 
         let proceedWithContext: (ReplyUploadContext) -> Void = { [weak self] context in
-            self?.uploadImagesSequentially(images, index: 0, forumID: forumID, context: context, uploadedCount: 0)
+            self?.uploadImagesSequentially(images, index: 0, forumID: forumID, context: context, uploadedCount: 0, lastErrorMessage: nil)
         }
 
         if let context = cachedUploadContext {
@@ -348,13 +351,15 @@ extension ReplyViewController: UIImagePickerControllerDelegate, UINavigationCont
         } else {
             AppEnvironment.current.apiService.fetchReplyUploadContext(forumID: forumID, topicID: topicID) { [weak self] result in
                 guard let self = self else { return }
-                switch result {
-                case let .success(context):
-                    self.cachedUploadContext = context
-                    proceedWithContext(context)
-                case let .failure(error):
-                    self.replyAccessoryView.isUploadingImage = false
-                    Toast.shared.post(message: error.localizedDescription, duration: .second(2.5))
+                DispatchQueue.main.async {
+                    switch result {
+                    case let .success(context):
+                        self.cachedUploadContext = context
+                        proceedWithContext(context)
+                    case let .failure(error):
+                        self.replyAccessoryView.isUploadingImage = false
+                        Toast.shared.post(message: error.localizedDescription, duration: .second(2.8))
+                    }
                 }
             }
         }
@@ -365,7 +370,8 @@ extension ReplyViewController: UIImagePickerControllerDelegate, UINavigationCont
         index: Int,
         forumID: Int,
         context: ReplyUploadContext,
-        uploadedCount: Int
+        uploadedCount: Int,
+        lastErrorMessage: String?
     ) {
         guard index < images.count else {
             replyAccessoryView.isUploadingImage = false
@@ -374,7 +380,7 @@ extension ReplyViewController: UIImagePickerControllerDelegate, UINavigationCont
                 generator.notificationOccurred(.success)
                 Toast.shared.post(message: "已上传 \(uploadedCount) 张图片", duration: .second(2.0))
             } else {
-                Toast.shared.post(message: "未能成功上传图片", duration: .second(2.0))
+                Toast.shared.post(message: lastErrorMessage ?? "未能成功上传图片", duration: .second(3.0))
             }
             return
         }
@@ -382,15 +388,21 @@ extension ReplyViewController: UIImagePickerControllerDelegate, UINavigationCont
         let currentStep = index + 1
         Toast.shared.post(message: "正在上传图片 (\(currentStep)/\(images.count))…", duration: .forever)
 
-        let maxBytes = max(512 * 1024, (context.sizeLimitMB * 1024 * 1024) - 256 * 1024)
+        let maxBytes = min(max(384 * 1024, context.sizeLimitBytes - 128 * 1024), 1_800_000)
         let image = images[index]
 
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self = self else { return }
             guard let jpegData = Self.compressImageForUpload(image, maxBytes: maxBytes) else {
                 DispatchQueue.main.async {
-                    Toast.shared.post(message: "第 \(currentStep) 张图片压缩失败，已跳过", duration: .second(1.8))
-                    self.uploadImagesSequentially(images, index: index + 1, forumID: forumID, context: context, uploadedCount: uploadedCount)
+                    self.uploadImagesSequentially(
+                        images,
+                        index: index + 1,
+                        forumID: forumID,
+                        context: context,
+                        uploadedCount: uploadedCount,
+                        lastErrorMessage: "第 \(currentStep) 张图片压缩失败"
+                    )
                 }
                 return
             }
@@ -409,15 +421,30 @@ extension ReplyViewController: UIImagePickerControllerDelegate, UINavigationCont
                     fileIndex: fileIndex
                 ) { [weak self] result in
                     guard let self = self else { return }
-                    switch result {
-                    case let .success(aid):
-                        let prefix = self.textView.text.isEmpty || self.textView.text.hasSuffix("\n") ? "" : "\n"
-                        self.insertTextAtCursor("\(prefix)[attachimg]\(aid)[/attachimg]\n")
-                        self.uploadImagesSequentially(images, index: index + 1, forumID: forumID, context: context, uploadedCount: uploadedCount + 1)
-                    case let .failure(error):
-                        S1LogWarn("[Upload] Image \(currentStep) failed: \(error)")
-                        Toast.shared.post(message: "第 \(currentStep) 张上传失败：\(error.localizedDescription)", duration: .second(2.2))
-                        self.uploadImagesSequentially(images, index: index + 1, forumID: forumID, context: context, uploadedCount: uploadedCount)
+                    DispatchQueue.main.async {
+                        switch result {
+                        case let .success(aid):
+                            let prefix = self.textView.text.isEmpty || self.textView.text.hasSuffix("\n") ? "" : "\n"
+                            self.insertTextAtCursor("\(prefix)[attachimg]\(aid)[/attachimg]\n")
+                            self.uploadImagesSequentially(
+                                images,
+                                index: index + 1,
+                                forumID: forumID,
+                                context: context,
+                                uploadedCount: uploadedCount + 1,
+                                lastErrorMessage: lastErrorMessage
+                            )
+                        case let .failure(error):
+                            S1LogWarn("[Upload] Image \(currentStep) failed: \(error)")
+                            self.uploadImagesSequentially(
+                                images,
+                                index: index + 1,
+                                forumID: forumID,
+                                context: context,
+                                uploadedCount: uploadedCount,
+                                lastErrorMessage: "第 \(currentStep) 张上传失败：\(error.localizedDescription)"
+                            )
+                        }
                     }
                 }
             }
@@ -425,31 +452,90 @@ extension ReplyViewController: UIImagePickerControllerDelegate, UINavigationCont
     }
 
     static func compressImageForUpload(_ image: UIImage, maxBytes: Int) -> Data? {
-        let maxDimension: CGFloat = 2048.0
-        var targetImage = image
-
-        let size = image.size
-        let longestSide = max(size.width, size.height)
-        if longestSide > maxDimension {
+        func resizeIfNeeded(_ source: UIImage, maxDimension: CGFloat) -> UIImage {
+            let size = source.size
+            let longestSide = max(size.width, size.height)
+            guard longestSide > maxDimension else { return source }
             let scale = maxDimension / longestSide
-            let newSize = CGSize(width: floor(size.width * scale), height: floor(size.height * scale))
+            let newSize = CGSize(width: max(1, floor(size.width * scale)), height: max(1, floor(size.height * scale)))
             let format = UIGraphicsImageRendererFormat.default()
             format.scale = 1.0
             let renderer = UIGraphicsImageRenderer(size: newSize, format: format)
-            targetImage = renderer.image { _ in
-                image.draw(in: CGRect(origin: .zero, size: newSize))
+            return renderer.image { _ in
+                source.draw(in: CGRect(origin: .zero, size: newSize))
             }
         }
 
-        var quality: CGFloat = 0.85
-        while quality >= 0.3 {
-            if let data = targetImage.jpegData(compressionQuality: quality), data.count <= maxBytes {
-                return data
+        for maxDim in [CGFloat(2048.0), CGFloat(1600.0), CGFloat(1280.0)] {
+            let candidate = resizeIfNeeded(image, maxDimension: maxDim)
+            var quality: CGFloat = 0.82
+            while quality >= 0.3 {
+                if let data = candidate.jpegData(compressionQuality: quality), data.count <= maxBytes {
+                    return data
+                }
+                quality -= 0.14
             }
-            quality -= 0.12
         }
 
-        return targetImage.jpegData(compressionQuality: 0.25)
+        return resizeIfNeeded(image, maxDimension: 1024.0).jpegData(compressionQuality: 0.35)
+    }
+
+    @available(iOS 14.0, *)
+    static func loadImages(from results: [PHPickerResult], completion: @escaping ([UIImage]) -> Void) {
+        let group = DispatchGroup()
+        let lock = NSLock()
+        var loadedImages = Array<UIImage?>(repeating: nil, count: results.count)
+
+        for (idx, item) in results.enumerated() {
+            let provider = item.itemProvider
+            group.enter()
+            if provider.hasItemConformingToTypeIdentifier("public.image") {
+                provider.loadDataRepresentation(forTypeIdentifier: "public.image") { data, error in
+                    if let data = data, let image = UIImage(data: data) {
+                        lock.lock()
+                        loadedImages[idx] = image
+                        lock.unlock()
+                        group.leave()
+                        return
+                    }
+                    if let error = error {
+                        S1LogWarn("[PhotoPicker] loadDataRepresentation failed at \(idx): \(error)")
+                    }
+                    if provider.canLoadObject(ofClass: UIImage.self) {
+                        provider.loadObject(ofClass: UIImage.self) { object, objError in
+                            if let image = object as? UIImage {
+                                lock.lock()
+                                loadedImages[idx] = image
+                                lock.unlock()
+                            } else if let objError = objError {
+                                S1LogWarn("[PhotoPicker] loadObject fallback failed at \(idx): \(objError)")
+                            }
+                            group.leave()
+                        }
+                    } else {
+                        group.leave()
+                    }
+                }
+            } else if provider.canLoadObject(ofClass: UIImage.self) {
+                provider.loadObject(ofClass: UIImage.self) { object, objError in
+                    if let image = object as? UIImage {
+                        lock.lock()
+                        loadedImages[idx] = image
+                        lock.unlock()
+                    } else if let objError = objError {
+                        S1LogWarn("[PhotoPicker] loadObject failed at \(idx): \(objError)")
+                    }
+                    group.leave()
+                }
+            } else {
+                S1LogWarn("[PhotoPicker] Item \(idx) has no supported image representation")
+                group.leave()
+            }
+        }
+
+        group.notify(queue: .main) {
+            completion(loadedImages.compactMap { $0 })
+        }
     }
 }
 
@@ -458,24 +544,7 @@ extension ReplyViewController: PHPickerViewControllerDelegate {
     func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
         picker.dismiss(animated: true) { [weak self] in
             guard let self = self, !results.isEmpty else { return }
-
-            let group = DispatchGroup()
-            var loadedImages = Array<UIImage?>(repeating: nil, count: results.count)
-
-            for (idx, item) in results.enumerated() {
-                if item.itemProvider.canLoadObject(ofClass: UIImage.self) {
-                    group.enter()
-                    item.itemProvider.loadObject(ofClass: UIImage.self) { object, _ in
-                        if let image = object as? UIImage {
-                            loadedImages[idx] = image
-                        }
-                        group.leave()
-                    }
-                }
-            }
-
-            group.notify(queue: .main) { [weak self] in
-                let validImages = loadedImages.compactMap { $0 }
+            Self.loadImages(from: results) { [weak self] validImages in
                 self?.uploadSelectedImages(validImages)
             }
         }

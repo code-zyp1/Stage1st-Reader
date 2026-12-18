@@ -383,7 +383,6 @@ extension EditPostViewController: ReplyAccessoryViewDelegate, MahjongFaceInputVi
             textView.inputView = nil
             textView.reloadInputViews()
         }
-        textView.resignFirstResponder()
 
         let sheet = UIAlertController(title: "插入图片", message: "图片将上传至论坛附件", preferredStyle: .actionSheet)
         sheet.addAction(UIAlertAction(title: "从相册选择", style: .default) { [weak self] _ in
@@ -446,14 +445,30 @@ extension EditPostViewController: UIImagePickerControllerDelegate, UINavigationC
     }
 
     private func uploadSelectedImages(_ images: [UIImage]) {
-        guard !images.isEmpty, let forumID = topic.fID?.intValue else { return }
-        let topicID = topic.topicID.intValue
+        guard !images.isEmpty else {
+            Toast.shared.post(message: "无法读取所选图片，请重试", duration: .second(2.2))
+            return
+        }
+        guard let forumID = editInfo?.forumID ?? topic.fID?.intValue else {
+            Toast.shared.post(message: "缺少版块信息，暂无法上传图片", duration: .second(2.2))
+            return
+        }
+        let topicID = editInfo?.topicID ?? topic.topicID.intValue
 
         replyAccessoryView.isUploadingImage = true
         Toast.shared.post(message: "正在准备上传…", duration: .forever)
 
         let proceed: (ReplyUploadContext) -> Void = { [weak self] context in
-            self?.uploadImagesSequentially(images, index: 0, forumID: forumID, context: context, uploadedCount: 0)
+            self?.uploadImagesSequentially(
+                images,
+                index: 0,
+                forumID: forumID,
+                topicID: topicID,
+                context: context,
+                uploadedCount: 0,
+                lastErrorMessage: nil,
+                didRefreshContext: false
+            )
         }
 
         if let context = cachedUploadContext {
@@ -461,13 +476,16 @@ extension EditPostViewController: UIImagePickerControllerDelegate, UINavigationC
         } else {
             AppEnvironment.current.apiService.fetchReplyUploadContext(forumID: forumID, topicID: topicID) { [weak self] result in
                 guard let self = self else { return }
-                switch result {
-                case let .success(context):
-                    self.cachedUploadContext = context
-                    proceed(context)
-                case let .failure(error):
-                    self.replyAccessoryView.isUploadingImage = false
-                    Toast.shared.post(message: error.localizedDescription, duration: .second(2.5))
+                DispatchQueue.main.async {
+                    switch result {
+                    case let .success(context):
+                        self.cachedUploadContext = context
+                        proceed(context)
+                    case let .failure(error):
+                        S1LogWarn("[EditUpload] Failed to fetch upload context: \(error)")
+                        self.replyAccessoryView.isUploadingImage = false
+                        Toast.shared.post(message: error.localizedDescription, duration: .second(2.8))
+                    }
                 }
             }
         }
@@ -477,31 +495,46 @@ extension EditPostViewController: UIImagePickerControllerDelegate, UINavigationC
         _ images: [UIImage],
         index: Int,
         forumID: Int,
+        topicID: Int,
         context: ReplyUploadContext,
-        uploadedCount: Int
+        uploadedCount: Int,
+        lastErrorMessage: String?,
+        didRefreshContext: Bool
     ) {
         guard index < images.count else {
             replyAccessoryView.isUploadingImage = false
+            textView.becomeFirstResponder()
             if uploadedCount > 0 {
                 let generator = UINotificationFeedbackGenerator()
                 generator.notificationOccurred(.success)
-                Toast.shared.post(message: "已上传 \(uploadedCount) 张图片", duration: .second(2.0))
+                let msg = uploadedCount == images.count ? "已上传 \(uploadedCount) 张图片" : "已上传 \(uploadedCount)/\(images.count) 张图片"
+                Toast.shared.post(message: msg, duration: .second(2.2))
             } else {
-                Toast.shared.post(message: "未能成功上传图片", duration: .second(2.0))
+                Toast.shared.post(message: lastErrorMessage ?? "未能成功上传图片", duration: .second(3.0))
             }
             return
         }
 
         let currentStep = index + 1
         Toast.shared.post(message: "正在上传图片 (\(currentStep)/\(images.count))…", duration: .forever)
-        let maxBytes = max(512 * 1024, (context.sizeLimitMB * 1024 * 1024) - 256 * 1024)
+        let maxBytes = min(max(384 * 1024, context.sizeLimitBytes - 128 * 1024), 1_800_000)
         let image = images[index]
 
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self = self else { return }
             guard let jpegData = ReplyViewController.compressImageForUpload(image, maxBytes: maxBytes) else {
                 DispatchQueue.main.async {
-                    self.uploadImagesSequentially(images, index: index + 1, forumID: forumID, context: context, uploadedCount: uploadedCount)
+                    S1LogWarn("[EditUpload] Image \(currentStep) JPEG compression returned nil")
+                    self.uploadImagesSequentially(
+                        images,
+                        index: index + 1,
+                        forumID: forumID,
+                        topicID: topicID,
+                        context: context,
+                        uploadedCount: uploadedCount,
+                        lastErrorMessage: "第 \(currentStep) 张图片压缩失败",
+                        didRefreshContext: didRefreshContext
+                    )
                 }
                 return
             }
@@ -520,14 +553,69 @@ extension EditPostViewController: UIImagePickerControllerDelegate, UINavigationC
                     fileIndex: fileIndex
                 ) { [weak self] result in
                     guard let self = self else { return }
-                    switch result {
-                    case let .success(aid):
-                        let prefix = self.textView.text.isEmpty || self.textView.text.hasSuffix("\n") ? "" : "\n"
-                        self.insertTextAtCursor("\(prefix)[attachimg]\(aid)[/attachimg]\n")
-                        self.uploadImagesSequentially(images, index: index + 1, forumID: forumID, context: context, uploadedCount: uploadedCount + 1)
-                    case let .failure(error):
-                        Toast.shared.post(message: "第 \(currentStep) 张上传失败：\(error.localizedDescription)", duration: .second(2.2))
-                        self.uploadImagesSequentially(images, index: index + 1, forumID: forumID, context: context, uploadedCount: uploadedCount)
+                    DispatchQueue.main.async {
+                        switch result {
+                        case let .success(aid):
+                            let prefix = self.textView.text.isEmpty || self.textView.text.hasSuffix("\n") ? "" : "\n"
+                            self.insertTextAtCursor("\(prefix)[attachimg]\(aid)[/attachimg]\n")
+                            self.uploadImagesSequentially(
+                                images,
+                                index: index + 1,
+                                forumID: forumID,
+                                topicID: topicID,
+                                context: context,
+                                uploadedCount: uploadedCount + 1,
+                                lastErrorMessage: lastErrorMessage,
+                                didRefreshContext: didRefreshContext
+                            )
+                        case let .failure(error):
+                            S1LogWarn("[EditUpload] Image \(currentStep) failed: \(error.localizedDescription)")
+                            if !didRefreshContext && error.localizedDescription.contains("hash") {
+                                S1LogInfo("[EditUpload] Retrying with refreshed upload context")
+                                self.cachedUploadContext = nil
+                                AppEnvironment.current.apiService.fetchReplyUploadContext(forumID: forumID, topicID: topicID) { [weak self] refreshResult in
+                                    guard let self = self else { return }
+                                    DispatchQueue.main.async {
+                                        switch refreshResult {
+                                        case let .success(freshContext):
+                                            self.cachedUploadContext = freshContext
+                                            self.uploadImagesSequentially(
+                                                images,
+                                                index: index,
+                                                forumID: forumID,
+                                                topicID: topicID,
+                                                context: freshContext,
+                                                uploadedCount: uploadedCount,
+                                                lastErrorMessage: lastErrorMessage,
+                                                didRefreshContext: true
+                                            )
+                                        case let .failure(refreshError):
+                                            self.uploadImagesSequentially(
+                                                images,
+                                                index: index + 1,
+                                                forumID: forumID,
+                                                topicID: topicID,
+                                                context: context,
+                                                uploadedCount: uploadedCount,
+                                                lastErrorMessage: refreshError.localizedDescription,
+                                                didRefreshContext: true
+                                            )
+                                        }
+                                    }
+                                }
+                                return
+                            }
+                            self.uploadImagesSequentially(
+                                images,
+                                index: index + 1,
+                                forumID: forumID,
+                                topicID: topicID,
+                                context: context,
+                                uploadedCount: uploadedCount,
+                                lastErrorMessage: "第 \(currentStep) 张上传失败：\(error.localizedDescription)",
+                                didRefreshContext: didRefreshContext
+                            )
+                        }
                     }
                 }
             }
@@ -540,21 +628,8 @@ extension EditPostViewController: PHPickerViewControllerDelegate {
     func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
         picker.dismiss(animated: true) { [weak self] in
             guard let self = self, !results.isEmpty else { return }
-            let group = DispatchGroup()
-            var loadedImages = Array<UIImage?>(repeating: nil, count: results.count)
-            for (idx, item) in results.enumerated() {
-                if item.itemProvider.canLoadObject(ofClass: UIImage.self) {
-                    group.enter()
-                    item.itemProvider.loadObject(ofClass: UIImage.self) { object, _ in
-                        if let image = object as? UIImage {
-                            loadedImages[idx] = image
-                        }
-                        group.leave()
-                    }
-                }
-            }
-            group.notify(queue: .main) { [weak self] in
-                self?.uploadSelectedImages(loadedImages.compactMap { $0 })
+            ReplyViewController.loadImages(from: results) { [weak self] images in
+                self?.uploadSelectedImages(images)
             }
         }
     }

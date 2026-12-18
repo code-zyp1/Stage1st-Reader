@@ -66,24 +66,34 @@ class Toast: UIWindow {
     }
 
     func post(message: String, duration: Duration = .forever, animated: Bool = true) {
-        makeKeyAndVisible()
+        if #available(iOS 13.0, *), windowScene == nil {
+            windowScene = UIApplication.shared.connectedScenes
+                .compactMap { $0 as? UIWindowScene }
+                .first { $0.activationState == .foregroundActive }
+                ?? UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        }
 
         self.overrideUserInterfaceStyle = AppEnvironment.current.colorManager.resolvedUserInterfaceStyle.value
+        self.textLabel.text = message
 
         switch state {
-        case .presenting:
-            textLabel.text = message
+        case .presenting, .appearing:
+            isHidden = false
+            alpha = 1.0
+            state = .presenting
             hide(after: duration, animated: animated)
-        case .hidden:
-            textLabel.text = message
+        case .hidden, .hiding:
+            layer.removeAllAnimations()
             isHidden = false
             if animated {
                 self.state = .appearing
-                UIView.animate(withDuration: 0.3, delay: 0.0, usingSpringWithDamping: 0.6, initialSpringVelocity: 10.0, options: [], animations: {
+                UIView.animate(withDuration: 0.3, delay: 0.0, usingSpringWithDamping: 0.6, initialSpringVelocity: 10.0, options: [.beginFromCurrentState], animations: {
                     self.alpha = 1.0
                 }) { [weak self] (_) in
                     guard let strongSelf = self else { return }
-                    strongSelf.state = .presenting
+                    if strongSelf.state == .appearing {
+                        strongSelf.state = .presenting
+                    }
                     strongSelf.hide(after: duration, animated: animated)
                 }
             } else {
@@ -91,8 +101,6 @@ class Toast: UIWindow {
                 self.state = .presenting
                 hide(after: duration, animated: animated)
             }
-        default:
-            S1LogError("missed \(state)")
         }
     }
 
@@ -105,6 +113,8 @@ class Toast: UIWindow {
                 guard strongSelf.currentHidingToken == token else { return }
                 strongSelf.hide(animated: animated)
             }
+        } else {
+            self.currentHidingToken = ""
         }
     }
 

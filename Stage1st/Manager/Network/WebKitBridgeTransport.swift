@@ -322,10 +322,11 @@ final class WebKitBridgeTransport: NSObject {
 
     private static func activeKeyWindow() -> UIWindow? {
         if #available(iOS 13.0, *) {
-            return UIApplication.shared.connectedScenes
+            let windows = UIApplication.shared.connectedScenes
                 .compactMap { $0 as? UIWindowScene }
                 .flatMap { $0.windows }
-                .first { $0.isKeyWindow } ?? UIApplication.shared.windows.first
+                .filter { !($0 is Toast) }
+            return windows.first { $0.isKeyWindow } ?? windows.first
         } else {
             return UIApplication.shared.keyWindow
         }

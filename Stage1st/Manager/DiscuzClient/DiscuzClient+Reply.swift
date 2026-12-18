@@ -12,6 +12,14 @@ public struct ReplyUploadContext {
     public let uid: String
     public let hash: String
     public let sizeLimitMB: Int
+    public let sizeLimitBytes: Int
+
+    public init(uid: String, hash: String, sizeLimitMB: Int, sizeLimitBytes: Int? = nil) {
+        self.uid = uid
+        self.hash = hash
+        self.sizeLimitMB = max(1, sizeLimitMB)
+        self.sizeLimitBytes = max(256 * 1024, sizeLimitBytes ?? (max(1, sizeLimitMB) * 1024 * 1024))
+    }
 }
 
 public struct PostEditInfo {
@@ -25,13 +33,14 @@ public struct PostEditInfo {
     public let content: String
     public let typeID: String?
     public let readPerm: String?
+    public let existingAttachmentIDs: [String]
     public let uploadContext: ReplyUploadContext?
 }
 
 public extension DiscuzClient {
 
     static func extractAttachedImageIDs(from text: String) -> [String] {
-        guard let regex = try? NSRegularExpression(pattern: #"\[attachimg\](\d+)\[/attachimg\]"#, options: []) else {
+        guard let regex = try? NSRegularExpression(pattern: #"\[attach(?:img)?\](\d+)\[/attach(?:img)?\]"#, options: [.caseInsensitive]) else {
             return []
         }
         let range = NSRange(text.startIndex..., in: text)
@@ -47,6 +56,45 @@ public extension DiscuzClient {
             }
         }
         return ids
+    }
+
+    static func extractUploadContext(from html: String) -> ReplyUploadContext? {
+        func firstCapture(_ pattern: String) -> String? {
+            guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]),
+                  let match = regex.firstMatch(in: html, options: [], range: NSRange(html.startIndex..., in: html)),
+                  let range = Range(match.range(at: 1), in: html) else {
+                return nil
+            }
+            return String(html[range])
+        }
+
+        let uid = firstCapture(#"<input[^>]*name=["']uid["'][^>]*value=["'](\d+)["']"#)
+            ?? firstCapture(#"<input[^>]*value=["'](\d+)["'][^>]*name=["']uid["']"#)
+            ?? firstCapture(#"name=["']uid["']\s+value=["'](\d+)["']"#)
+            ?? firstCapture(#"["']uid["']\s*:\s*["'](\d+)["']"#)
+
+        let hash = firstCapture(#"<input[^>]*name=["']hash["'][^>]*value=["']([a-fA-F0-9]+)["']"#)
+            ?? firstCapture(#"<input[^>]*value=["']([a-fA-F0-9]+)["'][^>]*name=["']hash["']"#)
+            ?? firstCapture(#"name=["']hash["']\s+value=["']([a-fA-F0-9]+)["']"#)
+            ?? firstCapture(#"["']hash["']\s*:\s*["']([a-fA-F0-9]+)["']"#)
+
+        guard let resolvedUID = uid, !resolvedUID.isEmpty,
+              let resolvedHash = hash, !resolvedHash.isEmpty else {
+            return nil
+        }
+
+        var limitBytes = 2 * 1024 * 1024
+        if let mbStr = firstCapture(#"小于\s*(\d+(?:\.\d+)?)\s*MB"#), let mbVal = Double(mbStr), mbVal > 0 {
+            limitBytes = Int(mbVal * 1024.0 * 1024.0)
+        } else if let kbStr = firstCapture(#"小于\s*(\d+)\s*KB"#), let kbVal = Int(kbStr), kbVal > 0 {
+            limitBytes = kbVal * 1024
+        } else if let swfKB = firstCapture(#"file_size_limit\s*:\s*["'](\d+)["']"#), let kbVal = Int(swfKB), kbVal > 0 {
+            limitBytes = kbVal * 1024
+        }
+
+        let limitMB = max(1, Int(ceil(Double(limitBytes) / (1024.0 * 1024.0))))
+        S1LogInfo("[Upload] Extracted context uid=\(resolvedUID) hashLen=\(resolvedHash.count) limitBytes=\(limitBytes)")
+        return ReplyUploadContext(uid: resolvedUID, hash: resolvedHash, sizeLimitMB: limitMB, sizeLimitBytes: limitBytes)
     }
 
     @discardableResult
@@ -70,25 +118,14 @@ public extension DiscuzClient {
             switch result {
             case let .success(response):
                 let html = response.bodyText
-                func firstCapture(_ pattern: String) -> String? {
-                    guard let regex = try? NSRegularExpression(pattern: pattern, options: []),
-                          let match = regex.firstMatch(in: html, options: [], range: NSRange(html.startIndex..., in: html)),
-                          let range = Range(match.range(at: 1), in: html) else {
-                        return nil
-                    }
-                    return String(html[range])
-                }
-
-                guard let uid = firstCapture(#"name="uid"\s+value="(\d+)""#),
-                      let hash = firstCapture(#"name="hash"\s+value="([a-fA-F0-9]+)""#) else {
-                    let serverMsg = firstCapture(#"errorhandle_\('([^']+)'"#)
-                        ?? "无法获取上传权限（请确认已登录且当前版块允许发图）"
-                    completion(.failure(DiscuzError.uploadContextUnavailable(message: serverMsg)))
+                if let context = DiscuzClient.extractUploadContext(from: html) {
+                    completion(.success(context))
                     return
                 }
-
-                let limitMB = firstCapture(#"小于\s*(\d+)\s*MB"#).flatMap { Int($0) } ?? 4
-                completion(.success(ReplyUploadContext(uid: uid, hash: hash, sizeLimitMB: max(1, limitMB))))
+                let serverMsg = DiscuzClient.extractDiscuzAjaxError(from: html)
+                    ?? "无法获取上传权限（请确认已登录且当前版块允许发图）"
+                S1LogWarn("[Upload] fetchReplyUploadContext failed for fid=\(forumID) tid=\(topicID): \(serverMsg)")
+                completion(.failure(DiscuzError.uploadContextUnavailable(message: serverMsg)))
             case let .failure(error):
                 completion(.failure(error))
             }
@@ -111,7 +148,8 @@ public extension DiscuzClient {
                 "mod": "swfupload",
                 "action": "swfupload",
                 "operation": "upload",
-                "fid": forumID
+                "fid": forumID,
+                "type": "image"
             ]
         )
 
@@ -127,6 +165,7 @@ public extension DiscuzClient {
             "id": "WU_FILE_\(fileIndex)"
         ]
 
+        S1LogInfo("[Upload] Uploading \(fileName) (\(imageData.count) bytes) fid=\(forumID) uid=\(context.uid)")
         return WebKitBridgeTransport.shared.uploadMultipart(
             urlString: urlString,
             fields: fields,
@@ -139,21 +178,57 @@ public extension DiscuzClient {
             case let .success(response):
                 let trimmed = response.bodyText.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !trimmed.isEmpty, trimmed.allSatisfy({ $0.isNumber }), let aidNum = Int(trimmed), aidNum > 0 {
+                    S1LogInfo("[Upload] Upload succeeded aid=\(trimmed)")
                     completion(.success(trimmed))
                     return
                 }
                 let parts = trimmed.split(separator: "|")
-                if parts.count >= 3, parts[0].uppercased().contains("DISCUZUPLOAD"),
-                   parts[1] == "0",
-                   let aidNum = Int(parts[2]), aidNum > 0 {
-                    completion(.success(String(parts[2])))
+                if parts.count >= 3, parts[0].uppercased().contains("DISCUZUPLOAD") {
+                    if parts[1] == "0", let aidNum = Int(parts[2]), aidNum > 0 {
+                        S1LogInfo("[Upload] Upload succeeded (pipe) aid=\(parts[2])")
+                        completion(.success(String(parts[2])))
+                        return
+                    }
+                    let errCode = Int(parts[1]) ?? -99
+                    let reason = DiscuzClient.swfUploadErrorDescription(code: errCode, raw: trimmed)
+                    S1LogWarn("[Upload] swfupload pipe error code=\(errCode): \(trimmed.prefix(200))")
+                    completion(.failure(DiscuzError.uploadImageFailed(message: reason)))
                     return
                 }
-                S1LogWarn("[Upload] Unexpected swfupload response: \(trimmed.prefix(200))")
-                completion(.failure(DiscuzError.uploadImageFailed(message: "图片上传失败（返回：\(trimmed.prefix(40))）")))
+                if let negCode = Int(trimmed), negCode <= 0 {
+                    let reason = DiscuzClient.swfUploadErrorDescription(code: abs(negCode), raw: trimmed)
+                    S1LogWarn("[Upload] swfupload numeric error \(negCode)")
+                    completion(.failure(DiscuzError.uploadImageFailed(message: reason)))
+                    return
+                }
+                S1LogWarn("[Upload] Unexpected swfupload response (status=\(response.statusCode)): \(trimmed.prefix(200))")
+                let preview = WAFDetector.plainTextSummary(from: trimmed, maxLength: 60)
+                completion(.failure(DiscuzError.uploadImageFailed(message: preview.isEmpty ? "图片上传失败，请重试" : "上传失败：\(preview)")))
             case let .failure(error):
+                S1LogWarn("[Upload] Transport error: \(error)")
                 completion(.failure(error))
             }
+        }
+    }
+
+    private static func swfUploadErrorDescription(code: Int, raw: String) -> String {
+        switch code {
+        case 1:
+            return "不支持该图片格式（错误码 1）"
+        case 2, 3, 4:
+            return "图片体积超出论坛单张限制（错误码 \(code)）"
+        case 5:
+            return "附件上传失败（错误码 5）"
+        case 6:
+            return "今日可上传图片数量已达上限"
+        case 7:
+            return "请选择有效的图片文件"
+        case 8:
+            return "上传校验已过期（hash 无效），请重试"
+        case 9, 10, 11:
+            return "当前账号或版块暂无上传权限（错误码 \(code)）"
+        default:
+            return "图片上传失败（返回：\(raw.prefix(40))）"
         }
     }
 
@@ -467,11 +542,24 @@ public extension DiscuzClient {
                     }
                 }
 
-                var uploadContext: ReplyUploadContext?
-                if let uid = firstCapture(#"name=["']uid["']\s+value=["'](\d+)["']"#),
-                   let hash = firstCapture(#"name=["']hash["']\s+value=["']([a-fA-F0-9]+)["']"#) {
-                    let limitMB = firstCapture(#"小于\s*(\d+)\s*MB"#).flatMap { Int($0) } ?? 4
-                    uploadContext = ReplyUploadContext(uid: uid, hash: hash, sizeLimitMB: max(1, limitMB))
+                let uploadContext = DiscuzClient.extractUploadContext(from: html)
+
+                var existingAttachSet = Set<String>()
+                var existingAttachIDs = [String]()
+                if let regex = try? NSRegularExpression(pattern: #"attachupdate\[(\d+)\]|(?:[?&]|&amp;)aid=(\d+)"#, options: [.caseInsensitive]) {
+                    let nsRange = NSRange(html.startIndex..., in: html)
+                    for match in regex.matches(in: html, options: [], range: nsRange) {
+                        for groupIndex in 1...2 {
+                            if match.range(at: groupIndex).location != NSNotFound,
+                               let r = Range(match.range(at: groupIndex), in: html) {
+                                let aid = String(html[r])
+                                if !existingAttachSet.contains(aid) {
+                                    existingAttachSet.insert(aid)
+                                    existingAttachIDs.append(aid)
+                                }
+                            }
+                        }
+                    }
                 }
 
                 let editInfo = PostEditInfo(
@@ -485,6 +573,7 @@ public extension DiscuzClient {
                     content: encodedContent.aibo_stringByUnescapingFromHTML(),
                     typeID: selectedTypeID,
                     readPerm: selectedReadPerm,
+                    existingAttachmentIDs: existingAttachIDs,
                     uploadContext: uploadContext
                 )
                 completion(.success(editInfo))
@@ -537,6 +626,7 @@ public extension DiscuzClient {
         }
 
         let initialAttachIDs = Set(DiscuzClient.extractAttachedImageIDs(from: info.content))
+            .union(info.existingAttachmentIDs)
         for aid in initialAttachIDs {
             bodyParameters["attachupdate[\(aid)]"] = ""
         }

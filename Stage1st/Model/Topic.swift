@@ -7,6 +7,7 @@
 //
 
 import Foundation
+import Fuzi
 import KissXML
 
 extension S1Topic {
@@ -166,6 +167,84 @@ extension S1Topic {
         self.authorUserName = authorName
         self.fID = fieldID as NSNumber?
         self.replyCount = replyCount as NSNumber
+    }
+
+    convenience init?(searchElement: Fuzi.XMLElement) {
+        let titleAnchor = searchElement.xpath(".//h3//a").first
+            ?? searchElement.xpath(".//a[contains(@href,'viewthread') or contains(@href,'thread-')]").first
+
+        var resolvedTopicID: Int?
+        if let idAttr = searchElement.attributes["id"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+           let parsedID = Int(idAttr), parsedID > 0 {
+            resolvedTopicID = parsedID
+        }
+        if resolvedTopicID == nil,
+           let href = titleAnchor?.attributes["href"]?.aibo_stringByUnescapingFromHTML(),
+           let parsedTopic = Parser.extractTopic(from: href) {
+            resolvedTopicID = parsedTopic.topicID.intValue
+        }
+
+        guard let topicID = resolvedTopicID, topicID > 0 else {
+            return nil
+        }
+
+        let rawTitle = (titleAnchor?.stringValue ?? "")
+            .aibo_stringByUnescapingFromHTML()
+            .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !rawTitle.isEmpty else {
+            return nil
+        }
+
+        var authorUserID: Int?
+        var authorName = ""
+        if let authorAnchor = searchElement.xpath(".//a[contains(@href,'space-uid-') or contains(@href,'uid=')]").first {
+            authorName = authorAnchor.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let authorHref = authorAnchor.attributes["href"]?.aibo_stringByUnescapingFromHTML() {
+                if let uidMatch = authorHref.range(of: #"space-uid-(\d+)"#, options: .regularExpression) {
+                    let matched = String(authorHref[uidMatch])
+                    authorUserID = Int(matched.replacingOccurrences(of: "space-uid-", with: ""))
+                }
+                if authorUserID == nil, let uidStr = Parser.extractQuerys(from: authorHref)["uid"] {
+                    authorUserID = Int(uidStr)
+                }
+            }
+        }
+
+        var forumID: Int?
+        if let forumAnchor = searchElement.xpath(".//a[contains(@href,'forum-') or contains(@href,'fid=')]").first,
+           let forumHref = forumAnchor.attributes["href"]?.aibo_stringByUnescapingFromHTML() {
+            if let fidMatch = forumHref.range(of: #"forum-(\d+)"#, options: .regularExpression) {
+                let matched = String(forumHref[fidMatch])
+                forumID = Int(matched.replacingOccurrences(of: "forum-", with: ""))
+            }
+            if forumID == nil, let fidStr = Parser.extractQuerys(from: forumHref)["fid"] {
+                forumID = Int(fidStr)
+            }
+        }
+
+        var replyCount = 0
+        if let statText = searchElement.xpath(".//p[@class='xg1']").first?.stringValue {
+            if let match = statText.range(of: #"\d+"#, options: .regularExpression) {
+                replyCount = Int(statText[match]) ?? 0
+            }
+        }
+
+        var lastReplyDate: Date?
+        if let dateText = searchElement.xpath(".//p/span").first?.stringValue.trimmingCharacters(in: .whitespacesAndNewlines),
+           !dateText.isEmpty {
+            lastReplyDate = DiscuzDateParser.parse(timestamp: nil, formatted: dateText)
+        }
+
+        self.init(topicID: topicID as NSNumber)
+        self.title = rawTitle
+        self.authorUserID = authorUserID as NSNumber?
+        self.authorUserName = authorName
+        self.fID = forumID as NSNumber?
+        self.replyCount = replyCount as NSNumber
+        if let lastReplyDate = lastReplyDate {
+            self.lastReplyDate = lastReplyDate
+        }
     }
 
     /**
