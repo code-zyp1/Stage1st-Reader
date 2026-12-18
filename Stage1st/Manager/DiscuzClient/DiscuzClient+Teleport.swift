@@ -10,9 +10,14 @@ import Foundation
 import Alamofire
 
 func generateURLString(_ baseURLString: String, parameters: Parameters) -> String {
-    let urlRequest = URLRequest(url: URL(string: baseURLString)!)
+    guard let url = URL(string: baseURLString)
+        ?? URL(string: baseURLString.addingPercentEncoding(withAllowedCharacters: .urlFragmentAllowed) ?? "") else {
+        S1LogError("[URL] Invalid baseURLString: \(baseURLString)")
+        return baseURLString
+    }
+    let urlRequest = URLRequest(url: url)
     let encodedURLRequest = try? URLEncoding.queryString.encode(urlRequest, with: parameters)
-    return encodedURLRequest?.url?.absoluteString ?? "" // FIXME: this should not be nil.
+    return encodedURLRequest?.url?.absoluteString ?? baseURLString
 }
 
 // MARK: - Topic List
@@ -144,6 +149,13 @@ public extension DiscuzClient {
                 case variables = "Variables"
                 case message = "Message"
                 case error
+            }
+
+            init(from decoder: Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.variables = try? container.decode(Variables.self, forKey: .variables)
+                self.message = try? container.decode(RawMessage.self, forKey: .message)
+                self.error = container.s1FlexStringOptional(.error)
             }
         }
 

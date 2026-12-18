@@ -47,6 +47,9 @@ private final class ModernSettingsRowCell: UITableViewCell {
     private let valueLabel = UILabel()
     private let toggleSwitch = UISwitch()
     private var switchHandler: ((Bool) -> Void)?
+    private var textTrailingToSwitch: Constraint?
+    private var textTrailingToValue: Constraint?
+    private var textTrailingToEdge: Constraint?
 
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
         super.init(style: style, reuseIdentifier: reuseIdentifier)
@@ -90,11 +93,14 @@ private final class ModernSettingsRowCell: UITableViewCell {
 
         textStack.snp.makeConstraints { make in
             make.leading.equalTo(badgeContainer.snp.trailing).offset(12)
-            make.trailing.lessThanOrEqualTo(valueLabel.snp.leading).offset(-8)
-            make.trailing.lessThanOrEqualTo(toggleSwitch.snp.leading).offset(-8)
+            self.textTrailingToSwitch = make.trailing.lessThanOrEqualTo(toggleSwitch.snp.leading).offset(-8).constraint
+            self.textTrailingToValue = make.trailing.lessThanOrEqualTo(valueLabel.snp.leading).offset(-8).constraint
+            self.textTrailingToEdge = make.trailing.lessThanOrEqualToSuperview().offset(-16).constraint
             make.top.equalToSuperview().offset(10)
             make.bottom.equalToSuperview().offset(-10)
         }
+        textTrailingToSwitch?.deactivate()
+        textTrailingToValue?.deactivate()
     }
 
     required init?(coder: NSCoder) {
@@ -130,13 +136,25 @@ private final class ModernSettingsRowCell: UITableViewCell {
             valueLabel.isHidden = true
             accessoryType = .none
             selectionStyle = .none
+            textTrailingToValue?.deactivate()
+            textTrailingToEdge?.deactivate()
+            textTrailingToSwitch?.activate()
         } else {
             toggleSwitch.isHidden = true
             switchHandler = nil
-            valueLabel.isHidden = (value == nil || value?.isEmpty == true)
+            let hasValue = !(value?.isEmpty ?? true)
+            valueLabel.isHidden = !hasValue
             valueLabel.text = value
             accessoryType = showChevron ? .disclosureIndicator : .none
             selectionStyle = .default
+            textTrailingToSwitch?.deactivate()
+            if hasValue {
+                textTrailingToEdge?.deactivate()
+                textTrailingToValue?.activate()
+            } else {
+                textTrailingToValue?.deactivate()
+                textTrailingToEdge?.activate()
+            }
         }
 
         applyColors()
@@ -674,11 +692,15 @@ private extension ModernSettingsViewController {
     }
 
     func clearForumCookies() {
-        CookieSyncManager.shared.clearForumCookies {
+        CookieSyncManager.shared.clearForumCookies { [weak self] in
+            AppEnvironment.current.settings.removeValue(for: .currentUsername)
+            AppEnvironment.current.dataCenter.formhash.value = nil
             WebKitBridgeTransport.shared.invalidateOrigin()
+            NotificationCenter.default.post(name: DiscuzClient.loginStatusDidChangeNotification, object: nil)
             let feedback = UINotificationFeedbackGenerator()
             feedback.notificationOccurred(.success)
-            Toast.shared.post(message: "已清除当前站点 Cookie", duration: .second(1.8))
+            Toast.shared.post(message: "已清除当前站点 Cookie，请重新登录", duration: .second(2.0))
+            self?.tableView.reloadSections(IndexSet(integer: 0), with: .automatic)
         }
     }
 
@@ -764,12 +786,12 @@ private extension ModernSettingsViewController {
             ("1 年", 31536000),
             ("永久保留", -1),
         ]
-        let current = AppEnvironment.current.settings.defaults.integer(forKey: "HistoryLimit")
+        let current = AppEnvironment.current.settings.historyLimit.value
         let sheet = UIAlertController(title: "浏览历史保留时长", message: nil, preferredStyle: .actionSheet)
         for (title, seconds) in items {
             let label = (seconds == current) ? "✓ \(title)" : title
             sheet.addAction(UIAlertAction(title: label, style: .default) { [weak self] _ in
-                AppEnvironment.current.settings.defaults.setValue(seconds, forKey: "HistoryLimit")
+                AppEnvironment.current.settings.historyLimit.value = seconds
                 self?.tableView.reloadRows(at: [IndexPath(row: 0, section: 3)], with: .fade)
             })
         }
@@ -780,15 +802,17 @@ private extension ModernSettingsViewController {
 
     func clearCaches() {
         URLCache.shared.removeAllCachedResponses()
-        let types = Set([WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache])
-        WKWebsiteDataStore.default().removeData(ofTypes: types, modifiedSince: Date.distantPast) {
-            AppEnvironment.current.settings.previousWebKitCacheCleaningDate.value = Date()
-        }
         AppEnvironment.current.cacheDatabaseManager.removeAllCaches()
-        let feedback = UINotificationFeedbackGenerator()
-        feedback.notificationOccurred(.success)
-        Toast.shared.post(message: "缓存已清理", duration: .second(1.8))
-        refreshCacheSizeAsync()
+        let types = Set([WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache])
+        WKWebsiteDataStore.default().removeData(ofTypes: types, modifiedSince: Date.distantPast) { [weak self] in
+            DispatchQueue.main.async {
+                AppEnvironment.current.settings.previousWebKitCacheCleaningDate.value = Date()
+                let feedback = UINotificationFeedbackGenerator()
+                feedback.notificationOccurred(.success)
+                Toast.shared.post(message: "缓存已清理", duration: .second(1.8))
+                self?.refreshCacheSizeAsync()
+            }
+        }
     }
 
     func historyLimitDisplay(_ seconds: Int) -> String {

@@ -245,7 +245,11 @@ final class AdvancedSettingsViewController: QuickTableViewController {
 
     private func clearForumCookies() {
         CookieSyncManager.shared.clearForumCookies {
-            Toast.shared.post(message: "已清除站点 Cookie", duration: .second(1.8))
+            AppEnvironment.current.settings.removeValue(for: .currentUsername)
+            AppEnvironment.current.dataCenter.formhash.value = nil
+            WebKitBridgeTransport.shared.invalidateOrigin()
+            NotificationCenter.default.post(name: DiscuzClient.loginStatusDidChangeNotification, object: nil)
+            Toast.shared.post(message: "已清除站点 Cookie，请重新登录", duration: .second(2.0))
         }
     }
 

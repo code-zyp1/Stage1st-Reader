@@ -56,12 +56,12 @@ class WebKitImageDownloader: NSObject {
     static func normalizedHTTPURL(from rawURL: URL) -> URL? {
         let raw = rawURL.absoluteString
         let withHTTP: String
-        if raw.hasPrefix("images://") || raw.hasPrefix("image://") {
-            withHTTP = raw.s1_replace(pattern: "^image", with: "http")
+        if raw.lowercased().hasPrefix("images://") || raw.lowercased().hasPrefix("image://") {
+            withHTTP = raw.s1_replace(pattern: "(?i)^image", with: "http")
         } else {
             withHTTP = raw
         }
-        let rewritten = NetworkSessionPolicy.rewriteDeadStaticURL(withHTTP)
+        let rewritten = NetworkSessionPolicy.normalizeForumOriginURL(withHTTP)
         return URL(string: rewritten)
     }
 
@@ -104,6 +104,11 @@ class WebKitImageDownloader: NSObject {
 
         var request = URLRequest(url: resolvedURL)
         request.setValue(NetworkSessionPolicy.unifiedUserAgent, forHTTPHeaderField: "User-Agent")
+        request.setValue(NetworkSessionPolicy.defaultAcceptLanguage, forHTTPHeaderField: "Accept-Language")
+        if let host = resolvedURL.host?.lowercased(),
+           host.contains("stage1st.com") || host.contains("saraba1st.com") || host.contains("stage1.cc") {
+            request.setValue(AppEnvironment.current.serverAddress.main + "/", forHTTPHeaderField: "Referer")
+        }
         URLSession.shared.dataTask(with: request) { [weak self] data, response, error in
             DispatchQueue.main.async {
                 if let error = error {

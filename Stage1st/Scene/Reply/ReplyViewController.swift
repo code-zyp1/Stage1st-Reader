@@ -59,6 +59,9 @@ final class ReplyViewController: REComposeViewController {
 
     deinit {
         NotificationCenter.default.removeObserver(self)
+        if replyAccessoryView.isUploadingImage {
+            Toast.shared.hide(animated: false)
+        }
     }
 }
 
@@ -113,10 +116,16 @@ extension ReplyViewController: REComposeViewControllerDelegate {
         let attributedDraft = composeViewController.textView.attributedText ?? NSAttributedString()
         switch result {
         case .cancelled:
+            if replyAccessoryView.isUploadingImage {
+                Toast.shared.hide()
+            }
             draftDelegate?.replyViewController(self, didCancelledWith: attributedDraft)
 
             composeViewController.dismiss(animated: true, completion: nil)
         case .posted:
+            guard !replyAccessoryView.isUploadingImage else {
+                return
+            }
             guard composeViewController.plainText.count > 0 else {
                 return
             }
@@ -143,7 +152,7 @@ extension ReplyViewController: REComposeViewControllerDelegate {
                     Toast.shared.post(message: "回复请求取消", duration: .second(1.0))
                 } else {
                     S1LogDebug("[Network] reply error: \(error)")
-                    Toast.shared.post(message: "回复失败", duration: .second(2.5))
+                    Toast.shared.post(message: "回复失败：\(error.localizedDescription)", duration: .second(3.0))
                 }
             }
             Toast.shared.post(message: "回复发送中", duration: .forever)
@@ -180,23 +189,21 @@ extension ReplyViewController: MahjongFaceInputViewDelegate {
             image: JTSAnimatedGIFUtility.animatedImage(withAnimatedGIFURL: item.url)
         )
 
-        // Insert Mahjong Face Attachment
-        textView.textStorage.insert(NSAttributedString(attachment: attachment), at: textView.selectedRange.location)
-        // Move selection location
-        textView.selectedRange = NSRange(location: textView.selectedRange.location + 1, length: textView.selectedRange.length)
-        // Reset Text Style
+        let safeRange = clampedSelectedRange()
+        textView.textStorage.replaceCharacters(in: safeRange, with: NSAttributedString(attachment: attachment))
+        textView.selectedRange = NSRange(location: safeRange.location + 1, length: 0)
         textView.s1_resetToReplyStyle()
     }
 
     func mahjongFaceInputViewDidTapDeleteButton(_ inputView: MahjongFaceInputView) {
-        var range = textView.selectedRange
-        if range.length == 0 && range.location > 0 {
+        var range = clampedSelectedRange()
+        if range.length == 0 {
+            guard range.location > 0 else { return }
             range.location -= 1
             range.length = 1
         }
-        textView.selectedRange = range
-        textView.textStorage.deleteCharacters(in: textView.selectedRange)
-        textView.selectedRange = NSRange(location: textView.selectedRange.location, length: 0)
+        textView.textStorage.deleteCharacters(in: range)
+        textView.selectedRange = NSRange(location: range.location, length: 0)
     }
 }
 
@@ -221,6 +228,12 @@ extension ReplyViewController: ReplyAccessoryViewDelegate {
     }
 
     func accessoryView(_ accessoryView: ReplyAccessoryView, didTappedUploadImageButton button: UIButton) {
+        guard !replyAccessoryView.isUploadingImage else { return }
+        if self.inputView != nil {
+            self.inputView = nil
+            replyAccessoryView.resetFaceButton()
+            reloadInputViews()
+        }
         presentImageUploadSourceSheet(from: button)
     }
 
@@ -240,8 +253,16 @@ extension ReplyViewController: ReplyAccessoryViewDelegate {
 // MARK: - Helper
 
 extension ReplyViewController {
+    private func clampedSelectedRange() -> NSRange {
+        let totalLength = textView.textStorage.length
+        let raw = textView.selectedRange
+        let location = min(max(0, raw.location), totalLength)
+        let length = min(max(0, raw.length), totalLength - location)
+        return NSRange(location: location, length: length)
+    }
+
     private func insertMarkWithAPart(_ aPart: NSString, andBPart bPart: NSString) {
-        let selectedRange = textView.selectedRange
+        let selectedRange = clampedSelectedRange()
         let aPartLenght = aPart.length
         if selectedRange.length == 0 {
             let wholeMark = aPart.appending(bPart as String)
@@ -255,7 +276,7 @@ extension ReplyViewController {
     }
 
     private func insertTextAtCursor(_ text: String) {
-        let selectedRange = textView.selectedRange
+        let selectedRange = clampedSelectedRange()
         textView.textStorage.replaceCharacters(in: selectedRange, with: NSAttributedString(string: text))
         let newLocation = selectedRange.location + (text as NSString).length
         textView.selectedRange = NSRange(location: newLocation, length: 0)
@@ -343,7 +364,16 @@ extension ReplyViewController: UIImagePickerControllerDelegate, UINavigationCont
         Toast.shared.post(message: "正在准备上传…", duration: .forever)
 
         let proceedWithContext: (ReplyUploadContext) -> Void = { [weak self] context in
-            self?.uploadImagesSequentially(images, index: 0, forumID: forumID, context: context, uploadedCount: 0, lastErrorMessage: nil)
+            self?.uploadImagesSequentially(
+                images,
+                index: 0,
+                forumID: forumID,
+                topicID: topicID,
+                context: context,
+                uploadedCount: 0,
+                lastErrorMessage: nil,
+                didRefreshContext: false
+            )
         }
 
         if let context = cachedUploadContext {
@@ -369,16 +399,19 @@ extension ReplyViewController: UIImagePickerControllerDelegate, UINavigationCont
         _ images: [UIImage],
         index: Int,
         forumID: Int,
+        topicID: Int,
         context: ReplyUploadContext,
         uploadedCount: Int,
-        lastErrorMessage: String?
+        lastErrorMessage: String?,
+        didRefreshContext: Bool
     ) {
         guard index < images.count else {
             replyAccessoryView.isUploadingImage = false
             if uploadedCount > 0 {
                 let generator = UINotificationFeedbackGenerator()
                 generator.notificationOccurred(.success)
-                Toast.shared.post(message: "已上传 \(uploadedCount) 张图片", duration: .second(2.0))
+                let msg = uploadedCount == images.count ? "已上传 \(uploadedCount) 张图片" : "已上传 \(uploadedCount)/\(images.count) 张图片"
+                Toast.shared.post(message: msg, duration: .second(2.2))
             } else {
                 Toast.shared.post(message: lastErrorMessage ?? "未能成功上传图片", duration: .second(3.0))
             }
@@ -399,9 +432,11 @@ extension ReplyViewController: UIImagePickerControllerDelegate, UINavigationCont
                         images,
                         index: index + 1,
                         forumID: forumID,
+                        topicID: topicID,
                         context: context,
                         uploadedCount: uploadedCount,
-                        lastErrorMessage: "第 \(currentStep) 张图片压缩失败"
+                        lastErrorMessage: "第 \(currentStep) 张图片压缩失败",
+                        didRefreshContext: didRefreshContext
                     )
                 }
                 return
@@ -430,19 +465,58 @@ extension ReplyViewController: UIImagePickerControllerDelegate, UINavigationCont
                                 images,
                                 index: index + 1,
                                 forumID: forumID,
+                                topicID: topicID,
                                 context: context,
                                 uploadedCount: uploadedCount + 1,
-                                lastErrorMessage: lastErrorMessage
+                                lastErrorMessage: lastErrorMessage,
+                                didRefreshContext: didRefreshContext
                             )
                         case let .failure(error):
                             S1LogWarn("[Upload] Image \(currentStep) failed: \(error)")
+                            if !didRefreshContext && error.localizedDescription.contains("hash") {
+                                S1LogInfo("[Upload] Retrying with refreshed upload context")
+                                self.cachedUploadContext = nil
+                                AppEnvironment.current.apiService.fetchReplyUploadContext(forumID: forumID, topicID: topicID) { [weak self] refreshResult in
+                                    guard let self = self else { return }
+                                    DispatchQueue.main.async {
+                                        switch refreshResult {
+                                        case let .success(freshContext):
+                                            self.cachedUploadContext = freshContext
+                                            self.uploadImagesSequentially(
+                                                images,
+                                                index: index,
+                                                forumID: forumID,
+                                                topicID: topicID,
+                                                context: freshContext,
+                                                uploadedCount: uploadedCount,
+                                                lastErrorMessage: lastErrorMessage,
+                                                didRefreshContext: true
+                                            )
+                                        case let .failure(refreshError):
+                                            self.uploadImagesSequentially(
+                                                images,
+                                                index: index + 1,
+                                                forumID: forumID,
+                                                topicID: topicID,
+                                                context: context,
+                                                uploadedCount: uploadedCount,
+                                                lastErrorMessage: refreshError.localizedDescription,
+                                                didRefreshContext: true
+                                            )
+                                        }
+                                    }
+                                }
+                                return
+                            }
                             self.uploadImagesSequentially(
                                 images,
                                 index: index + 1,
                                 forumID: forumID,
+                                topicID: topicID,
                                 context: context,
                                 uploadedCount: uploadedCount,
-                                lastErrorMessage: "第 \(currentStep) 张上传失败：\(error.localizedDescription)"
+                                lastErrorMessage: "第 \(currentStep) 张上传失败：\(error.localizedDescription)",
+                                didRefreshContext: didRefreshContext
                             )
                         }
                     }

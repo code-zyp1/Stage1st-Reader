@@ -251,15 +251,18 @@ private extension AppDelegate {
 
             S1LogInfo("[ServerAddressUpdate] Updated \(serverAddress)")
 
-            if serverAddress.isPrefered(to: AppEnvironment.current.serverAddress) {
-                AppEnvironment.current.cacheDatabaseManager.set(serverAddress: serverAddress)
-                AppEnvironment.current.serverAddress = serverAddress
-
-                DispatchQueue.main.async {
-                    Toast.shared.post(message: "论坛地址已更新", duration: .second(2.0))
+            DispatchQueue.main.async {
+                guard AppEnvironment.current.settings.customServerBaseURL.value == nil else {
+                    S1LogInfo("[ServerAddressUpdate] Ignored CloudKit address because customServerBaseURL is set.")
+                    return
                 }
-            } else {
-                S1LogInfo("[ServerAddressUpdate] Server address do not need to update.")
+                if serverAddress.isPrefered(to: AppEnvironment.current.serverAddress) {
+                    AppEnvironment.current.cacheDatabaseManager.set(serverAddress: serverAddress)
+                    AppEnvironment.current.serverAddress = serverAddress
+                    Toast.shared.post(message: "论坛地址已更新", duration: .second(2.0))
+                } else {
+                    S1LogInfo("[ServerAddressUpdate] Server address do not need to update.")
+                }
             }
         }
 
@@ -290,26 +293,28 @@ private extension AppDelegate {
             }
 
             let bundle = ForumBundle(date: forumInfoRecord.modificationDate ?? .distantPast, forums: forumInfos)
-            let currentBundleData = AppEnvironment.current.settings.forumBundle.value
-            let decoder = JSONDecoder()
-            if
-                let currentBundle = try? decoder.decode(ForumBundle.self, from: currentBundleData),
-                currentBundle.date.timeIntervalSince(bundle.date) >= 0
-            {
-                S1LogInfo("No need to update forum because \(currentBundle.date) is greater than or equal to \(bundle.date)")
-                return
-            }
+            DispatchQueue.main.async {
+                let currentBundleData = AppEnvironment.current.settings.forumBundle.value
+                let decoder = JSONDecoder()
+                if
+                    let currentBundle = try? decoder.decode(ForumBundle.self, from: currentBundleData),
+                    currentBundle.date.timeIntervalSince(bundle.date) >= 0
+                {
+                    S1LogInfo("No need to update forum because \(currentBundle.date) is greater than or equal to \(bundle.date)")
+                    return
+                }
 
-            let encodedData: Result<Data, Error> = tryToResult {
-                let encoder = JSONEncoder()
-                return try encoder.encode(bundle)
+                let encodedData: Result<Data, Error> = tryToResult {
+                    let encoder = JSONEncoder()
+                    return try encoder.encode(bundle)
+                }
+                guard case .success(let data) = encodedData else {
+                    S1LogError("Failed to encode \(bundle) with error: \(encodedData)")
+                    return
+                }
+                S1LogInfo("Updated \(forumInfos)")
+                AppEnvironment.current.settings.forumBundle.value = data
             }
-            guard case .success(let data) = encodedData else {
-                S1LogError("Failed to encode \(bundle) with error: \(result)")
-                return
-            }
-            S1LogInfo("Updated \(forumInfos)")
-            AppEnvironment.current.settings.forumBundle.value = data
         }
 
         publicDatabase.add(fetchRecordOperation)

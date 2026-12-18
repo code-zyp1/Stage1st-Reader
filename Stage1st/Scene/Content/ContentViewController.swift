@@ -201,11 +201,7 @@ final class ContentViewController: UIViewController, ImagePresenter, UserPresent
             fixItem2
         ]
 
-        if shouldPresentingFavoriteButtonOnToolBar() {
-            toolBar.setItems(basicToolBarItems + optionalToolBarItems + [actionBarButtonItem], animated: false)
-        } else {
-            toolBar.setItems(basicToolBarItems + [actionBarButtonItem], animated: false)
-        }
+        toolBar.setItems(basicToolBarItems + [actionBarButtonItem], animated: false)
 
         // Binding
         viewModel.currentPage.producer
@@ -330,8 +326,14 @@ extension ContentViewController {
         }
 
         view.layoutIfNeeded()
+        if shouldPresentingFavoriteButtonOnToolBar() {
+            toolBar.setItems(basicToolBarItems + optionalToolBarItems + [actionBarButtonItem], animated: false)
+        } else {
+            toolBar.setItems(basicToolBarItems + [actionBarButtonItem], animated: false)
+        }
 
-        if let contentView = self.webView.scrollView.s1_firstSubview(with: NSClassFromString("WKContentView")!) {
+        if let wkContentClass = NSClassFromString("WKContentView"),
+           let contentView = self.webView.scrollView.s1_firstSubview(with: wkContentClass) {
             webView.scrollView.addSubview(topDecorateLine)
             topDecorateLine.snp.makeConstraints { make in
                 make.leading.trailing.equalTo(self.webView)
@@ -926,8 +928,8 @@ extension ContentViewController: WKUIDelegate {
 private extension ContentViewController {
     func handleTappedURL(_ url: URL) {
         // Image URL opened in image Viewer
-        let lowerURL = url.absoluteString.lowercased()
-        if lowerURL.hasSuffix(".jpg") || lowerURL.hasSuffix(".jpeg") || lowerURL.hasSuffix(".gif") || lowerURL.hasSuffix(".png") || lowerURL.hasSuffix(".webp") {
+        let pathExt = url.pathExtension.lowercased()
+        if ["jpg", "jpeg", "gif", "png", "webp"].contains(pathExt) {
             AppEnvironment.current.eventTracker.logEvent("Inspect Image", attributes: [
                 "type": "Hijack",
                 "source": "Content",
@@ -963,7 +965,8 @@ private extension ContentViewController {
                             if resolvedTopic.topicID.intValue == strongSelf.viewModel.topic.topicID.intValue {
                                 strongSelf.showQuoteFloorViewController(quoteLinkURL: forumURL.absoluteString, centerFloorID: pid)
                             } else {
-                                strongSelf.showContentViewController(topic: resolvedTopic)
+                                let merged = S1Topic.mergedWithTraced(resolvedTopic, convertWebPageToAppPage: true)
+                                strongSelf.showContentViewController(topic: merged)
                             }
                         case let .failure(error):
                             strongSelf.hintHUD.show(message: "无法打开引用帖子：\(error.localizedDescription)")
@@ -1028,6 +1031,7 @@ extension ContentViewController: WebViewEventDelegate {
             S1LogInfo("[ContentVC] User Touch detected. Stop tracking scroll type: \(scrollType)")
             webPageAutomaticScrollingEnabled = false
             webView.scrollView.s1_ignoringContentOffsetChangedToZero = false
+            webView.scrollView.alpha = 1.0
         }
     }
 
@@ -1243,11 +1247,7 @@ extension ContentViewController {
         view.frame = frame
 
         // Update Toolbar Layout
-        if shouldPresentingFavoriteButtonOnToolBar() {
-            toolBar.setItems(basicToolBarItems + optionalToolBarItems + [actionBarButtonItem], animated: false)
-        } else {
-            toolBar.setItems(basicToolBarItems + [actionBarButtonItem], animated: false)
-        }
+        toolBar.setItems(basicToolBarItems + [actionBarButtonItem], animated: false)
     }
 
     override var preferredStatusBarStyle: UIStatusBarStyle {
@@ -1332,6 +1332,7 @@ private extension ContentViewController {
                 }
 
             case let .failure(error):
+                strongSelf.webView.scrollView.alpha = 1.0
                 if let urlError = error as? URLError, urlError.code == .cancelled {
                     S1LogDebug("[ContentVC] request cancelled.")
                     // TODO:
@@ -1398,7 +1399,11 @@ private extension ContentViewController {
 
     func _presentEditPostView(for floor: Floor) {
         let editVC = EditPostViewController(topic: viewModel.topic, floor: floor) { [weak self] in
-            self?.refreshCurrentPage(forceUpdate: true, scrollType: .restorePosition)
+            guard let self = self else { return }
+            if floor.isMainPost {
+                self.viewModel.dataCenter.removePrecachedFloors(for: self.viewModel.topic, with: 1)
+            }
+            self.refreshCurrentPage(forceUpdate: true, scrollType: .restorePosition)
         }
         let nav = UINavigationController(rootViewController: editVC)
         nav.modalPresentationStyle = .pageSheet
@@ -1417,6 +1422,7 @@ private extension ContentViewController {
         webPageReadyForAutomaticScrolling.value = false
         webPageDidFinishFirstAutomaticScrolling = false
         webPageAutomaticScrollingEnabled = true
+        webView.scrollView.s1_ignoringContentOffsetChangedToZero = false
         pullToActionController.filterDuplicatedSizeEvent = false
     }
 
@@ -1470,6 +1476,7 @@ private extension ContentViewController {
                 webView.scrollView.flashScrollIndicators()
             })
         case .toBottom:
+            webView.scrollView.alpha = 1.0
             if webPageDidFinishFirstAutomaticScrolling {
                 changeOffsetIfNeeded(to: maxOffset)
                 return
@@ -1477,8 +1484,22 @@ private extension ContentViewController {
 
             webView.evaluateJavaScript("$('html, body').animate({ scrollTop: $(document).height()}, 300);", completionHandler: nil)
         case .restorePosition:
-            if let tag = viewModel.topic.locateFloorIDTag {
-                webView.evaluateJavaScript("window.location.hash = '#\(tag)'", completionHandler: nil)
+            webView.scrollView.alpha = 1.0
+            if let tag = viewModel.topic.locateFloorIDTag, !tag.isEmpty {
+                viewModel.topic.locateFloorIDTag = nil
+                let safeTag = tag.replacingOccurrences(of: "'", with: "")
+                let js = """
+                (function() {
+                    var el = document.getElementById('\(safeTag)');
+                    if (el) {
+                        el.scrollIntoView({ behavior: 'auto', block: 'start' });
+                        el.style.outline = '2px solid #d48806';
+                    } else {
+                        window.location.hash = '#\(safeTag)';
+                    }
+                })();
+                """
+                webView.evaluateJavaScript(js, completionHandler: nil)
             } else {
                 // Restore last view position from cached position in this view controller.
                 webView.scrollView.s1_ignoringContentOffsetChangedToZero = true

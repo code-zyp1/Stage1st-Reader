@@ -25,12 +25,79 @@ public extension DiscuzClient {
             ]
         )
 
+        struct RawProfileResponse: Decodable {
+            struct Variables: Decodable {
+                struct Space: Decodable {
+                    let uid: Int?
+                    let username: String?
+
+                    private enum CodingKeys: String, CodingKey {
+                        case uid
+                        case username
+                    }
+
+                    init(from decoder: Decoder) throws {
+                        let container = try decoder.container(keyedBy: CodingKeys.self)
+                        self.uid = container.s1FlexIntOptional(.uid)
+                        self.username = container.s1FlexStringOptional(.username)
+                    }
+                }
+                let space: Space?
+                let memberUid: Int?
+                let memberUsername: String?
+
+                private enum CodingKeys: String, CodingKey {
+                    case space
+                    case memberUid = "member_uid"
+                    case memberUsername = "member_username"
+                }
+
+                init(from decoder: Decoder) throws {
+                    let container = try decoder.container(keyedBy: CodingKeys.self)
+                    self.space = try? container.decode(Space.self, forKey: .space)
+                    self.memberUid = container.s1FlexIntOptional(.memberUid)
+                    self.memberUsername = container.s1FlexStringOptional(.memberUsername)
+                }
+            }
+
+            let variables: Variables?
+            let message: RawMessage?
+            let error: String?
+
+            private enum CodingKeys: String, CodingKey {
+                case variables = "Variables"
+                case message = "Message"
+                case error
+            }
+
+            init(from decoder: Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.variables = try? container.decode(Variables.self, forKey: .variables)
+                self.message = try? container.decode(RawMessage.self, forKey: .message)
+                self.error = container.s1FlexStringOptional(.error)
+            }
+        }
+
         return WebKitBridgeTransport.shared.fetchText(urlString: urlString) { result in
             switch result {
             case let .success(response):
                 do {
-                    let user = try JSONDecoder().decode(User.self, from: response.data)
-                    completion(.success(user))
+                    let decoded = try JSONDecoder().decode(RawProfileResponse.self, from: response.data)
+                    if let err = decoded.error, !err.isEmpty {
+                        completion(.failure(DiscuzError.serverError(message: err)))
+                        return
+                    }
+                    if let space = decoded.variables?.space {
+                        let resolvedID = space.uid ?? userID
+                        let resolvedName = space.username ?? ""
+                        completion(.success(User(id: resolvedID, name: resolvedName)))
+                        return
+                    }
+                    if let msg = decoded.message?.description, !msg.isEmpty {
+                        completion(.failure(DiscuzError.serverError(message: msg)))
+                        return
+                    }
+                    completion(.failure(DiscuzError.serverError(message: "无法获取用户资料")))
                 } catch {
                     completion(.failure(error))
                 }

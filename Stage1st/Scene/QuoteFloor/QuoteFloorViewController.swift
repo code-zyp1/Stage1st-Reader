@@ -185,7 +185,27 @@ extension QuoteFloorViewController {
 
 extension QuoteFloorViewController: WebViewEventDelegate {
     func generalScriptMessageHandler(_: GeneralScriptMessageHandler, actionButtonTappedFor _: Int) {
-        //        actionButtonTapped(for: floorID)
+        // Floor actions remain on the main thread view.
+    }
+
+    func generalScriptMessageHandler(_: GeneralScriptMessageHandler, votePollWith optionIDs: [String]) {
+        guard !optionIDs.isEmpty else { return }
+        refreshHUD.showLoadingIndicator()
+        AppEnvironment.current.dataCenter.votePoll(topic: viewModel.topic, optionIDs: optionIDs) { [weak self] result in
+            guard let strongSelf = self else { return }
+            DispatchQueue.main.async {
+                switch result {
+                case .success:
+                    strongSelf.refreshHUD.show(message: "投票成功")
+                    strongSelf.refreshHUD.hide(delay: 1.5)
+                case let .failure(error):
+                    strongSelf.refreshHUD.show(message: error.localizedDescription)
+                    strongSelf.refreshHUD.hide(delay: 2.2)
+                    let resetScript = "var btns = document.querySelectorAll('.s1-poll-submit'); for (var i = 0; i < btns.length; i++) { btns[i].classList.remove('disabled'); btns[i].textContent = '提交投票'; }"
+                    strongSelf.webView.evaluateJavaScript(resetScript, completionHandler: nil)
+                }
+            }
+        }
     }
 }
 
@@ -227,16 +247,8 @@ extension QuoteFloorViewController: JTSImageViewControllerOptionsDelegate {
 
 extension QuoteFloorViewController: WKUIDelegate {
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
-        if let url = navigationAction.request.url,
-           let forumURL = AppEnvironment.current.serverAddress.resolveForumURL(from: url) {
-            AppEnvironment.current.apiService.findPost(with: forumURL.absoluteString) { [weak self] result in
-                guard let strongSelf = self else { return }
-                DispatchQueue.main.async {
-                    if case let .success(resolvedTopic) = result {
-                        strongSelf.showContentViewController(topic: resolvedTopic)
-                    }
-                }
-            }
+        if let url = navigationAction.request.url {
+            handleTappedURL(url)
         }
         return nil
     }
@@ -250,20 +262,28 @@ extension QuoteFloorViewController: WKNavigationDelegate {
             return
         }
 
+        if url.absoluteString == "about:blank" {
+            decisionHandler(.allow)
+            return
+        }
+
         if url.absoluteString.hasPrefix("file://") && url.path.hasSuffix("html") && FileManager.default.fileExists(atPath: url.path) {
             decisionHandler(.allow)
             return
         }
 
-        // Image URL opened in image Viewer
-        let lowerURL = url.absoluteString.lowercased()
-        if lowerURL.hasSuffix(".jpg") || lowerURL.hasSuffix(".jpeg") || lowerURL.hasSuffix(".gif") || lowerURL.hasSuffix(".png") || lowerURL.hasSuffix(".webp") {
+        handleTappedURL(url)
+        decisionHandler(.cancel)
+    }
+
+    private func handleTappedURL(_ url: URL) {
+        let pathExt = url.pathExtension.lowercased()
+        if ["jpg", "jpeg", "gif", "png", "webp"].contains(pathExt) {
             AppEnvironment.current.eventTracker.logEvent("Inspect Image", attributes: [
                 "type": "hijack",
                 "source": "QuoteFloor",
             ])
             showImageViewController(transitionSource: .offScreen, imageURL: url)
-            decisionHandler(.cancel)
             return
         }
 
@@ -272,34 +292,44 @@ extension QuoteFloorViewController: WKNavigationDelegate {
             let isFindPost = queries["mod"] == "redirect" || queries["goto"] == "findpost"
 
             if isFindPost {
+                if let pidString = queries["pid"], let pid = Int(pidString),
+                   let targetTIDString = queries["ptid"] ?? queries["tid"],
+                   let targetTID = Int(targetTIDString),
+                   targetTID == viewModel.topic.topicID.intValue {
+                    let nextVM = QuoteFloorViewModel(
+                        initialLink: forumURL.absoluteString,
+                        topic: viewModel.topic,
+                        centerFloorID: pid,
+                        baseURL: viewModel.baseURL
+                    )
+                    navigationController?.pushViewController(QuoteFloorViewController(viewModel: nextVM), animated: true)
+                    return
+                }
+
+                refreshHUD.showLoadingIndicator()
                 AppEnvironment.current.apiService.findPost(with: forumURL.absoluteString) { [weak self] result in
                     guard let strongSelf = self else { return }
                     DispatchQueue.main.async {
-                        if case let .success(resolvedTopic) = result {
-                            strongSelf.showContentViewController(topic: resolvedTopic)
+                        switch result {
+                        case let .success(resolvedTopic):
+                            strongSelf.refreshHUD.hide(delay: 0.0)
+                            let merged = S1Topic.mergedWithTraced(resolvedTopic, convertWebPageToAppPage: true)
+                            strongSelf.showContentViewController(topic: merged)
+                        case let .failure(error):
+                            strongSelf.refreshHUD.show(message: "无法打开引用帖子：\(error.localizedDescription)")
+                            strongSelf.refreshHUD.hide(delay: 2.0)
                         }
                     }
                 }
-                decisionHandler(.cancel)
                 return
             }
 
-            // Open as S1 topic
             if let topic = Parser.extractTopic(from: forumURL.absoluteString) {
-                var topic = topic
-                if let tracedTopic = AppEnvironment.current.dataCenter.traced(topicID: topic.topicID.intValue) {
-                    let lastViewedPage = topic.lastViewedPage
-                    topic = tracedTopic.copy() as! S1Topic
-                    if lastViewedPage != nil {
-                        topic.lastViewedPage = lastViewedPage
-                    }
-                }
-
+                let merged = S1Topic.mergedWithTraced(topic, convertWebPageToAppPage: false)
                 AppEnvironment.current.eventTracker.logEvent("Open Topic Link", attributes: [
                     "source": "QuoteFloor",
                 ])
-                showContentViewController(topic: topic)
-                decisionHandler(.cancel)
+                showContentViewController(topic: merged)
                 return
             }
         }
@@ -307,7 +337,7 @@ extension QuoteFloorViewController: WKNavigationDelegate {
         let openActionHandler: (UIAlertAction) -> Void = { [weak self] _ in
             guard let strongSelf = self else { return }
             strongSelf.presentType = .background
-            S1LogDebug("[ContentVC] Open in Safari: \(url)")
+            S1LogDebug("[QuoteFloorVC] Open in Safari: \(url)")
 
             UIApplication.shared.open(url, options: [:], completionHandler: { (success) in
                 if !success {
@@ -316,34 +346,29 @@ extension QuoteFloorViewController: WKNavigationDelegate {
             })
         }
 
-        // Fallback Open link
         let alertViewController = UIAlertController(
             title: NSLocalizedString("ContentViewController.WebView.OpenLinkAlert.Title", comment: ""),
             message: url.absoluteString,
             preferredStyle: .alert
         )
-
         alertViewController.addAction(UIAlertAction(
             title: NSLocalizedString("ContentViewController.WebView.OpenLinkAlert.Cancel", comment: ""),
             style: .cancel,
-            handler: nil)
-        )
-
+            handler: nil
+        ))
         alertViewController.addAction(UIAlertAction(
             title: NSLocalizedString("ContentViewController.WebView.OpenLinkAlert.Open", comment: ""),
             style: .default,
-            handler: openActionHandler)
-        )
-
+            handler: openActionHandler
+        ))
         present(alertViewController, animated: true, completion: nil)
-
-        S1LogWarn("no case match for url: \(url), fallback cancel")
-        decisionHandler(.cancel)
-        return
     }
 
     func webViewWebContentProcessDidTerminate(_: WKWebView) {
         S1LogError("[QuoteFloor] \(#function)")
+        if !viewModel.floors.isEmpty {
+            reloadWebView()
+        }
     }
 
     func webView(_ webView: WKWebView, didFinish _: WKNavigation!) {
@@ -383,6 +408,7 @@ extension QuoteFloorViewController {
     }
 
     fileprivate func tryToReloadWKWebViewIfPageIsBlankDueToWebKitProcessTerminated() {
+        guard !viewModel.floors.isEmpty else { return }
         guard let title = webView.title, title != "" else {
             webView.loadHTMLString(viewModel.generatePage(with: viewModel.floors), baseURL: viewModel.baseURL)
             return

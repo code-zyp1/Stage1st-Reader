@@ -117,7 +117,7 @@ class WebViewController: UIViewController, WKNavigationDelegate, WKUIDelegate {
         vibrancyEffectView.snp.makeConstraints { (make) in
             make.leading.equalTo(blurBackgroundView.contentView.snp.leading).offset(10.0)
             make.trailing.equalTo(blurBackgroundView.contentView.snp.trailing).offset(-10.0)
-            make.top.equalTo(blurBackgroundView.contentView.snp.top).offset(20.0 + 10.0) // TODO: adjust in viewDidLayoutSubviews()
+            make.top.equalTo(view.safeAreaLayoutGuide.snp.top).offset(10.0)
         }
 
         vibrancyEffectView.contentView.addSubview(titleLabel)
@@ -271,6 +271,7 @@ extension WebViewController {
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         S1LogError("[WebVC] \(#function)")
+        webView.load(URLRequest(url: currentValidURL()))
     }
 
     // MARK: WKWebViewUIDelegate
@@ -310,7 +311,10 @@ extension WebViewController {
 
     private func tryToReloadWKWebViewIfPageIsBlankDueToWebKitProcessTerminated() {
         guard let title = webView.title, title != "" else {
-            webView.load(URLRequest(url: currentValidURL()))
+            let targetURL = currentValidURL()
+            CookieSyncManager.shared.syncSharedStorageToWebKit { [weak self] in
+                self?.webView.load(URLRequest(url: targetURL))
+            }
             return
         }
     }

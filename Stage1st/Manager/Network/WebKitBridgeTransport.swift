@@ -112,6 +112,7 @@ final class WebKitBridgeTransport: NSObject {
         isBorrowedForUI = true
         isBootstrappingOrigin = false
         bootstrapCheckWorkItem?.cancel()
+        failAllPendingFetches(with: DiscuzError.wafChallengeRequired)
         sharedWebView.removeFromSuperview()
         return sharedWebView
     }
@@ -127,16 +128,29 @@ final class WebKitBridgeTransport: NSObject {
                NetworkSessionPolicy.rootDomain(from: currentHost) == NetworkSessionPolicy.rootDomain(from: expectedHost) {
                 isOriginReady = true
                 currentOriginBase = expectedBase
+                // Wait briefly so newly issued ESA edge cookies settle before replaying queued fetches.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in
+                    self?.drainOriginWaiters(with: .success(()))
+                }
             } else {
                 isOriginReady = false
                 currentOriginBase = nil
-            }
-            // Wait briefly so newly issued ESA edge cookies settle before replaying queued fetches.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in
-                self?.drainOriginWaiters(with: .success(()))
+                if !waitingForOriginCompletions.isEmpty {
+                    isBootstrappingOrigin = true
+                    ensureHiddenContainerInWindow()
+                    sharedWebView.load(URLRequest(url: NetworkSessionPolicy.wafVerifyURL()))
+                }
             }
         } else {
             drainOriginWaiters(with: .failure(DiscuzError.wafChallengeCancelled))
+        }
+    }
+
+    private func failAllPendingFetches(with error: Error) {
+        let callbacks = pendingFetchCallbacks
+        pendingFetchCallbacks.removeAll()
+        for (_, cb) in callbacks {
+            cb(.failure(error))
         }
     }
 
@@ -385,14 +399,16 @@ private extension WebKitBridgeTransport {
                 if !response.tengineError.isEmpty {
                     headerFields["X-Tengine-Error"] = response.tengineError
                 }
+                let safeResponseURL = response.url
+                    ?? URL(string: urlString)
+                    ?? NetworkSessionPolicy.wafVerifyURL()
                 let fakeHTTPResponse = HTTPURLResponse(
-                    url: response.url ?? URL(string: urlString)!,
+                    url: safeResponseURL,
                     statusCode: response.statusCode,
                     httpVersion: "HTTP/1.1",
                     headerFields: headerFields
                 )
-                let isHTMLForBinary = responseMode == "binary" && response.contentType.lowercased().contains("text/html")
-                if isHTMLForBinary || WAFDetector.isWAFChallenge(requestURL: response.url ?? URL(string: urlString), response: fakeHTTPResponse, data: response.data) {
+                if WAFDetector.isWAFChallenge(requestURL: safeResponseURL, response: fakeHTTPResponse, data: response.data) {
                     self.handleWAFResponse(
                         task: task,
                         urlString: urlString,
@@ -445,6 +461,11 @@ private extension WebKitBridgeTransport {
         }
 
         let script = buildFetchScript(jsonLiteral: jsonLiteral)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 30.0) { [weak self] in
+            guard let self = self, let cb = self.pendingFetchCallbacks.removeValue(forKey: requestID) else { return }
+            S1LogWarn("[WebKitBridge] Fetch timed out after 30s url=\(urlString)")
+            cb(.failure(URLError(.timedOut)))
+        }
         sharedWebView.evaluateJavaScript(script) { [weak self] _, error in
             if let error = error, let cb = self?.pendingFetchCallbacks.removeValue(forKey: requestID) {
                 cb(.failure(error))
@@ -550,12 +571,12 @@ private extension WebKitBridgeTransport {
                 var fetchUrl = req.url;
                 try {
                     var parsed = new URL(req.url, location.href);
-                    if (parsed.hostname !== location.hostname) {
-                        var pParts = parsed.hostname.split('.').slice(-2).join('.');
-                        var lParts = location.hostname.split('.').slice(-2).join('.');
-                        if (pParts === lParts) {
-                            fetchUrl = parsed.pathname + parsed.search;
-                        }
+                    var hostLower = (parsed.hostname || '').toLowerCase();
+                    var knownMirrors = ['stage1st.com', 'www.stage1st.com', 'bbs.saraba1st.com', 'saraba1st.com', 'www.saraba1st.com', 'bbs.stage1.cc', 'stage1.cc'];
+                    var pParts = hostLower.split('.').slice(-2).join('.');
+                    var lParts = (location.hostname || '').toLowerCase().split('.').slice(-2).join('.');
+                    if (parsed.origin !== location.origin && (pParts === lParts || knownMirrors.indexOf(hostLower) !== -1)) {
+                        fetchUrl = parsed.pathname + parsed.search;
                     }
                 } catch (e) {}
                 fetch(fetchUrl, opts).then(function(resp) {
@@ -663,9 +684,13 @@ extension WebKitBridgeTransport: WKNavigationDelegate {
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-        S1LogWarn("[WebKitBridge] WebContent process terminated; invalidating origin")
+        S1LogWarn("[WebKitBridge] WebContent process terminated; failing in-flight requests and resetting origin")
+        bootstrapCheckWorkItem?.cancel()
         isOriginReady = false
+        isBootstrappingOrigin = false
         currentOriginBase = nil
+        failAllPendingFetches(with: DiscuzError.serverError(message: "网络进程已重置，请重试"))
+        drainOriginWaiters(with: .failure(DiscuzError.serverError(message: "网络进程已重置，请重试")))
     }
 
     private func handleBootstrapFailure(_ error: Error) {
@@ -724,14 +749,8 @@ extension WebKitBridgeTransport: WKNavigationDelegate {
             } else {
                 S1LogInfo("[WebKitBridge] Bootstrap hit WAF challenge; presenting verification sheet")
                 let targetURL = self.sharedWebView.url ?? NetworkSessionPolicy.wafVerifyURL()
-                WAFChallengeCoordinator.shared.handleWAFChallenge(targetURL: targetURL, alreadyLoadedInSharedWebView: true) { [weak self] passed in
-                    guard let self = self else { return }
-                    if passed {
-                        self.drainOriginWaiters(with: .success(()))
-                    } else {
-                        self.drainOriginWaiters(with: .failure(DiscuzError.wafChallengeCancelled))
-                    }
-                }
+                // Note: returnWebViewFromUI(passed:) drains waitingForOriginCompletions after cookies settle.
+                WAFChallengeCoordinator.shared.handleWAFChallenge(targetURL: targetURL, alreadyLoadedInSharedWebView: true) { _ in }
             }
         }
     }

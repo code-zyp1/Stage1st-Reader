@@ -17,6 +17,7 @@ final class ReorderForumViewController: UIViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        title = "版块排序"
 
         let forums = (try? JSONDecoder().decode(ForumBundle.self, from: AppEnvironment.current.settings.forumBundle.value))?.forums ?? []
         let order = AppEnvironment.current.settings.forumOrderV2.value
@@ -60,18 +61,31 @@ extension ReorderForumViewController: UITableViewDataSource {
 
     }
 
+    func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
+        return section == 0 ? "显示版块（至少保留 1 个）" : "隐藏版块"
+    }
+
     func tableView(_ tableView: UITableView, canMoveRowAt indexPath: IndexPath) -> Bool {
+        if indexPath.section == 0 && forumGroups[0].count <= 1 {
+            return false
+        }
         return true
     }
 
     func tableView(_ tableView: UITableView, moveRowAt sourceIndexPath: IndexPath, to destinationIndexPath: IndexPath) {
         let removedForum = forumGroups[sourceIndexPath.section].remove(at: sourceIndexPath.item)
         forumGroups[destinationIndexPath.section].insert(removedForum, at: destinationIndexPath.item)
-        tableView.reloadData()
     }
 }
 
 extension ReorderForumViewController: UITableViewDelegate {
+
+    func tableView(_ tableView: UITableView, targetIndexPathForMoveFromRowAt sourceIndexPath: IndexPath, toProposedIndexPath proposedDestinationIndexPath: IndexPath) -> IndexPath {
+        if sourceIndexPath.section == 0 && proposedDestinationIndexPath.section != 0 && forumGroups[0].count <= 1 {
+            return sourceIndexPath
+        }
+        return proposedDestinationIndexPath
+    }
 
     func tableView(_ tableView: UITableView, heightForRowAt indexPath: IndexPath) -> CGFloat {
         return 44.0

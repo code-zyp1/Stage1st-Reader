@@ -154,10 +154,13 @@ final class TopicListViewModel: NSObject {
         ]
 
         isTableViewHidden <~ model.map { (model) in
-            switch model.target {
-            case .blank:
+            switch (model.target, model.state) {
+            case (.blank, .error(target: .search, message: _)):
+                // Keep tableView (and its UISearchBar header) visible on search errors so user can edit/resubmit.
+                return false
+            case (.blank, _):
                 return true
-            case .forum, .search:
+            case (.forum, _), (.search, _):
                 return false
             }
         }.skipRepeats()
@@ -364,7 +367,8 @@ extension TopicListViewModel {
 
         switch model.value.target {
         case .forum(let forum):
-            guard indexPath.row == forum.topics.count - 15 else {
+            guard !forum.topics.isEmpty,
+                  indexPath.row >= max(0, forum.topics.count - 15) else {
                 return
             }
 
@@ -382,11 +386,14 @@ extension TopicListViewModel {
             loadNextPage(key: forum.key)
 
         case .search(let search):
-            guard indexPath.row == search.topics.count - 5 else {
+            guard !search.topics.isEmpty,
+                  indexPath.row >= max(0, search.topics.count - 5) else {
                 return
             }
 
-            guard !search.allResultFetched else {
+            guard !search.allResultFetched,
+                  let searchID = search.searchID,
+                  !searchID.isEmpty else {
                 return
             }
 
@@ -397,10 +404,10 @@ extension TopicListViewModel {
                 state: .fetchingMore
             )
             transitModel(to: new, with: .loadMore)
-            loadNextSearchPage(for: search.searchID!, page: search.page + 1)
+            loadNextSearchPage(for: searchID, page: search.page + 1)
 
         case .blank:
-            S1FatalError(".blank should never trigger loading more action!")
+            return
         }
     }
 
@@ -485,9 +492,15 @@ extension TopicListViewModel {
                         return
                     }
 
-                    // TODO: Add all result fetched check.
+                    let previousCount: Int
+                    if case let .forum(currentForum) = strongSelf.model.value.target, currentForum.key == key {
+                        previousCount = currentForum.topics.count
+                    } else {
+                        previousCount = 0
+                    }
+                    let allFetched = processedList.count <= previousCount
                     let new = Model(
-                        target: .forum(.init(key: key, topics: processedList, allResultFetched: false)),
+                        target: .forum(.init(key: key, topics: processedList, allResultFetched: allFetched)),
                         state: .loaded
                     )
                     strongSelf.transitModel(to: new, with: .loadMoreFinish)
@@ -636,16 +649,27 @@ extension TopicListViewModel {
         let attributedTitle: NSAttributedString
         switch model.value.target {
         case .search(let search):
+            guard indexPath.row < search.topics.count else {
+                return TopicListCellViewModel(topic: S1Topic(topicID: 0), isPinningTop: false, attributedTitle: NSAttributedString(string: ""))
+            }
             topic = search.topics[indexPath.row]
 
             isPinningTop = false
 
             let title = (topic.title ?? "").replacingOccurrences(of: "\n", with: "")
             let mutableAttributedTitle = NSMutableAttributedString(string: title, attributes: cellTitleAttributes.value)
-            let termRange = (title as NSString).range(of: searchingTerm.value, options: [.caseInsensitive, .widthInsensitive])
-            mutableAttributedTitle.addAttributes([.foregroundColor: AppEnvironment.current.colorManager.colorForKey("topiclist.cell.title.highlight")], range: termRange)
+            let highlightTerm = search.term.isEmpty ? searchingTerm.value : search.term
+            if !highlightTerm.isEmpty {
+                let termRange = (title as NSString).range(of: highlightTerm, options: [.caseInsensitive, .widthInsensitive])
+                if termRange.location != NSNotFound && termRange.length > 0 {
+                    mutableAttributedTitle.addAttributes([.foregroundColor: AppEnvironment.current.colorManager.colorForKey("topiclist.cell.title.highlight")], range: termRange)
+                }
+            }
             attributedTitle = mutableAttributedTitle
         case .forum(let forum):
+            guard indexPath.row < forum.topics.count else {
+                return TopicListCellViewModel(topic: S1Topic(topicID: 0), isPinningTop: false, attributedTitle: NSAttributedString(string: ""))
+            }
             topic = forum.topics[indexPath.row]
 
             let title = (topic.title ?? "").replacingOccurrences(of: "\n", with: "")
@@ -654,7 +678,7 @@ extension TopicListViewModel {
 
             attributedTitle = NSAttributedString(string: title, attributes: cellTitleAttributes.value)
         case .blank:
-            S1FatalError("blank target should not reach this method.")
+            return TopicListCellViewModel(topic: S1Topic(topicID: 0), isPinningTop: false, attributedTitle: NSAttributedString(string: ""))
         }
 
         return TopicListCellViewModel(topic: topic, isPinningTop: isPinningTop, attributedTitle: attributedTitle)
@@ -763,8 +787,11 @@ extension TopicListViewModel {
             case (_, .fetchingMore):
                 break
 
-            case (_, .error(_, let message)):
+            case (_, .error(let failedTarget, let message)):
                 viewModel.hudActionObserver.send(value: .text(message))
+                if case .search = failedTarget {
+                    viewModel.hudActionObserver.send(value: .hide(delay: 2.5))
+                }
             }
         }
     }

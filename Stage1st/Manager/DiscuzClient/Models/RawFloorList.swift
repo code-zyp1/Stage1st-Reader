@@ -38,7 +38,14 @@ public struct RawFloorList: Decodable {
 
             public init(from decoder: Decoder) throws {
                 let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.tid = container.s1FlexString(.tid)
+                let tid = container.s1FlexString(.tid)
+                guard !tid.isEmpty else {
+                    throw DecodingError.keyNotFound(
+                        CodingKeys.tid,
+                        DecodingError.Context(codingPath: decoder.codingPath, debugDescription: "Missing required non-empty tid")
+                    )
+                }
+                self.tid = tid
                 self.fid = container.s1FlexString(.fid)
                 self.subject = container.s1FlexStringOptional(.subject)
                 self.authorid = container.s1FlexString(.authorid)
@@ -256,7 +263,15 @@ public struct RawFloorList: Decodable {
             self.notice = try? container.decode(NoticeCount.self, forKey: .notice)
             self.thread = try? container.decode(Thread.self, forKey: .thread)
             self.specialPoll = try? container.decode(SpecialPoll.self, forKey: .specialPoll)
-            self.postList = try? container.decode([Post].self, forKey: .postList)
+            if let posts = try? container.decode([Post].self, forKey: .postList) {
+                self.postList = posts
+            } else if let postDict = try? container.decode([String: Post].self, forKey: .postList) {
+                self.postList = postDict
+                    .sorted { (Int($0.key) ?? Int.max) < (Int($1.key) ?? Int.max) }
+                    .map { $0.value }
+            } else {
+                self.postList = nil
+            }
         }
     }
     public let variables: Variables?
@@ -267,5 +282,12 @@ public struct RawFloorList: Decodable {
         case variables = "Variables"
         case message = "Message"
         case error
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.variables = try? container.decode(Variables.self, forKey: .variables)
+        self.message = try? container.decode(RawMessage.self, forKey: .message)
+        self.error = container.s1FlexStringOptional(.error)
     }
 }

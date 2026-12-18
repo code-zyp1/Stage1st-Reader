@@ -147,6 +147,9 @@ extension DataCenter {
 
     private func processAndCacheTopics(_ topics: [S1Topic], key: Int, page: Int) -> [S1Topic] {
         guard topics.count > 0 else {
+            if page > 1, let existing = topicListCache[key], !existing.isEmpty {
+                return existing
+            }
             if topicListCache[key] == nil {
                 topicListCache[key] = []
                 topicListCachePageNumber[key] = 1
@@ -157,7 +160,7 @@ extension DataCenter {
 
         var processedTopics = topics
 
-        if AppEnvironment.current.settings.hideStickTopics.value == true {
+        if page == 1 && AppEnvironment.current.settings.hideStickTopics.value == true {
             processedTopics = removeStickTopics(processedTopics)
         }
 
@@ -324,7 +327,7 @@ extension DataCenter {
             return
         }
 
-        floors(for: topic, with: page) { result in
+        let handler: (Result<([Floor], Bool), Error>) -> Void = { result in
             switch result {
             case .success:
                 S1LogDebug("[Network] Precache \(topic.topicID)-\(page) finish")
@@ -335,6 +338,12 @@ extension DataCenter {
             case let .failure(error):
                 S1LogWarn("[Network] Precache \(topic.topicID)-\(page) failed. \(error)")
             }
+        }
+
+        if shouldUpdate {
+            _ = requestFloorsFromServer(topic, page, handler)
+        } else {
+            floors(for: topic, with: page, completion: handler)
         }
     }
 
@@ -370,13 +379,17 @@ extension DataCenter {
             topicID: Int(truncating: topic.topicID),
             forumID: forumID,
             formhash: effectiveFormhash,
-            optionIDs: optionIDs,
-            completion: completion
-        )
+            optionIDs: optionIDs
+        ) { [weak self] result in
+            if case .success = result {
+                self?.removePrecachedFloors(for: topic, with: 1)
+            }
+            completion(result)
+        }
     }
 
     func reply(topic: S1Topic, text: String, successblock: @escaping () -> Void, failureBlock: @escaping (Error) -> Void) {
-        guard let formhash = topic.formhash, let forumID = topic.fID else {
+        guard let formhash = topic.formhash ?? self.formhash.value, let forumID = topic.fID else {
             failureBlock("fID or formhash missing.")
             return
         }
@@ -386,9 +399,14 @@ extension DataCenter {
             forumID: Int(truncating: forumID),
             formhash: formhash,
             text: text
-        ) { (result) in
+        ) { [weak self] (result) in
             switch result {
             case .success:
+                if let strongSelf = self {
+                    let ppp = max(1, AppEnvironment.current.settings.postPerPage.value)
+                    let lastPage = max(1, (topic.replyCount?.intValue ?? 0) / ppp + 1)
+                    strongSelf.removePrecachedFloors(for: topic, with: lastPage)
+                }
                 successblock()
             case .failure(let error):
                 failureBlock(error)
@@ -438,9 +456,14 @@ extension DataCenter {
                         page: page,
                         forumID: Int(truncating: forumID),
                         parameters: mutableParameters,
-                        completion: { result in
+                        completion: { [weak self] result in
                             switch result {
                             case .success:
+                                if let strongSelf = self {
+                                    let ppp = max(1, AppEnvironment.current.settings.postPerPage.value)
+                                    let lastPage = max(1, (topic.replyCount?.intValue ?? 0) / ppp + 1)
+                                    strongSelf.removePrecachedFloors(for: topic, with: lastPage)
+                                }
                                 successblock()
                             case .failure(let error):
                                 failureBlock(error)
@@ -606,12 +629,13 @@ private extension DataCenter {
         .store(in: &bag)
 
         dailyTaskSucceed
+            .receive(on: DispatchQueue.main)
             .sink { (result) in
                 switch result {
                 case .success(let message):
-                    Toast.shared.post(message: message, duration: .second(1.0))
+                    Toast.shared.post(message: message, duration: .second(1.8))
                 case .failure(let error):
-                    Toast.shared.post(message: error.localizedDescription, duration: .second(1.0))
+                    Toast.shared.post(message: error.localizedDescription, duration: .second(1.8))
                 }
         }
         .store(in: &bag)

@@ -11,8 +11,22 @@ import WebKit
 
 enum NetworkSessionPolicy {
     private static let fallbackUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.6 Mobile/15E148 Safari/604.1"
-    private static var detectedWebKitUserAgent: String?
+    private static let userAgentLock = NSLock()
+    private static var _detectedWebKitUserAgent: String?
     private static var probeWebView: WKWebView?
+
+    private static var detectedWebKitUserAgent: String? {
+        get {
+            userAgentLock.lock()
+            defer { userAgentLock.unlock() }
+            return _detectedWebKitUserAgent
+        }
+        set {
+            userAgentLock.lock()
+            _detectedWebKitUserAgent = newValue
+            userAgentLock.unlock()
+        }
+    }
 
     /// Returns the real native WKWebView User-Agent of the current device once probed,
     /// ensuring Alamofire, image downloads, and WKWebView share the exact same fingerprint.
@@ -110,40 +124,75 @@ enum NetworkSessionPolicy {
         return cookieDomain == host || cookieDomain == root || host.hasSuffix("." + cookieDomain) || cookieDomain.hasSuffix("." + root)
     }
 
-    /// Returns true if the URL belongs to the current forum host (or same stage1st/saraba1st root domain)
+    private static let knownForumMirrorHosts: Set<String> = [
+        "stage1st.com",
+        "www.stage1st.com",
+        "bbs.saraba1st.com",
+        "saraba1st.com",
+        "www.saraba1st.com",
+        "bbs.stage1.cc",
+        "stage1.cc",
+    ]
+
+    static func isKnownForumMirrorHost(_ host: String) -> Bool {
+        let lower = host.lowercased()
+        if knownForumMirrorHosts.contains(lower) {
+            return true
+        }
+        if let baseHost = currentBaseHost()?.lowercased() {
+            return lower == baseHost || lower == "www.\(baseHost)" || baseHost == "www.\(lower)"
+        }
+        return false
+    }
+
+    /// Returns true if the URL belongs to the current forum host (or known S1 main mirror host)
     /// and therefore shares the same Aliyun ESA WAF clearance and Discuz login cookies.
     static func isSameOriginForumURL(_ url: URL) -> Bool {
         guard let targetHost = url.host?.lowercased(), !targetHost.isEmpty else {
             return false
         }
-        if let baseHost = currentBaseHost()?.lowercased() {
-            if targetHost == baseHost {
-                return true
-            }
-            if rootDomain(from: targetHost) == rootDomain(from: baseHost) {
-                // Subdomains like avatar.stage1st.com or static.stage1st.com cannot be fetched via relative same-origin
-                // unless rewritten; only true main/www/bbs forum hosts match same-origin fetch.
-                return targetHost == "www.\(baseHost)" || baseHost == "www.\(targetHost)"
-            }
-        }
-        return false
+        return isKnownForumMirrorHost(targetHost)
     }
 
-    /// Rewrites deprecated static.stage1st.com/image/... URLs (whose DNS points to 127.0.0.1) to the active main host.
+    /// Rewrites deprecated static.stage1st.com/image/... and static.saraba1st.com/image/... URLs to the active main host,
+    /// and normalizes known S1 mirror hosts / http:// forum URLs to the active HTTPS main base URL.
     static func rewriteDeadStaticURL(_ rawURLString: String) -> String {
         let trimmed = rawURLString.trimmingCharacters(in: .whitespacesAndNewlines)
         let lower = trimmed.lowercased()
         let baseMain = AppEnvironment.current.serverAddress.main
-        if lower.hasPrefix("https://static.stage1st.com/image/") {
-            return baseMain + "/static/image/" + trimmed.dropFirst("https://static.stage1st.com/image/".count)
-        }
-        if lower.hasPrefix("http://static.stage1st.com/image/") {
-            return baseMain + "/static/image/" + trimmed.dropFirst("http://static.stage1st.com/image/".count)
-        }
-        if lower.hasPrefix("//static.stage1st.com/image/") {
-            return baseMain + "/static/image/" + trimmed.dropFirst("//static.stage1st.com/image/".count)
+        let staticPrefixes = [
+            "https://static.stage1st.com/image/",
+            "http://static.stage1st.com/image/",
+            "//static.stage1st.com/image/",
+            "https://static.saraba1st.com/image/",
+            "http://static.saraba1st.com/image/",
+            "//static.saraba1st.com/image/",
+        ]
+        for prefix in staticPrefixes where lower.hasPrefix(prefix) {
+            return baseMain + "/static/image/" + trimmed.dropFirst(prefix.count)
         }
         return trimmed
+    }
+
+    /// Rewrites known S1 mirror hosts (e.g. bbs.saraba1st.com, http://stage1st.com) to the active main host
+    /// so same-origin WKWebView fetch never hits mixed-content or cross-origin CORS blocks.
+    static func normalizeForumOriginURL(_ rawURLString: String) -> String {
+        let staticFixed = rewriteDeadStaticURL(rawURLString)
+        guard let url = URL(string: staticFixed),
+              let host = url.host?.lowercased(),
+              isKnownForumMirrorHost(host),
+              let baseURL = URL(string: AppEnvironment.current.serverAddress.main),
+              let baseScheme = baseURL.scheme,
+              let baseHost = baseURL.host else {
+            return staticFixed
+        }
+        guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+            return staticFixed
+        }
+        components.scheme = baseScheme
+        components.host = baseHost
+        components.port = baseURL.port
+        return components.string ?? staticFixed
     }
 }
 
@@ -284,6 +333,7 @@ final class CookieSyncManager {
                     }
                 }
                 group.notify(queue: .main) {
+                    self.persistSharedCookies(for: baseURLString)
                     S1LogDebug("[CookieSync] Cleared stale WAF cookies while keeping auth cookies")
                     completion?()
                 }
@@ -321,26 +371,41 @@ final class CookieSyncManager {
 // MARK: - WAF / CAPTCHA Detection
 
 enum WAFDetector {
-    private static let wafMarkers: [String] = [
+    /// Strict technical WAF/CAPTCHA challenge tokens that do not appear in ordinary forum discussions.
+    private static let strictWAFMarkers: [String] = [
         "_waf_is_mobile",
         "window._waf_",
         "acw_sc__v",
         "aliyun_waf",
         "denied by http_security_level",
-        "en_tip",
-        "cn_tip",
         "cf-browser-verification",
         "__cf_chl",
         "challenge-platform",
+    ]
+
+    /// Secondary markers that only signal a WAF challenge when the body is NOT a normal Discuz page.
+    private static let softWAFMarkers: [String] = [
+        "en_tip",
+        "cn_tip",
         "g-recaptcha",
         "h-captcha",
         "turnstile",
-        "人机验证",
-        "安全验证",
-        "访问验证",
-        "滑动验证",
         "请完成安全验证",
         "正在检查您的浏览器",
+        "人机验证",
+        "滑动验证",
+    ]
+
+    private static let discuzPageMarkers: [String] = [
+        "discuz_uid",
+        "name=\"formhash\"",
+        "name='formhash'",
+        "id=\"threadlist\"",
+        "id=\"postlist\"",
+        "id=\"messagetext\"",
+        "<?xml",
+        "succeedhandle_",
+        "errorhandle_",
     ]
 
     static func isWAFChallenge(requestURL: URL?, response: HTTPURLResponse?, data: Data?) -> Bool {
@@ -366,9 +431,14 @@ enum WAFDetector {
         let trimmed = bodyPreview.trimmingCharacters(in: .whitespacesAndNewlines)
         let lowercased = trimmed.lowercased()
 
-        // Explicit WAF/CAPTCHA markers in body
-        for marker in wafMarkers {
-            if lowercased.contains(marker.lowercased()) {
+        // Valid HTTP 200 Mobile API JSON is never a WAF challenge even if a thread title/post discusses "人机验证".
+        if isMobileAPI && statusCode == 200 && lowercased.hasPrefix("{") {
+            return false
+        }
+
+        // Strict technical WAF/CAPTCHA markers in body
+        for marker in strictWAFMarkers {
+            if lowercased.contains(marker) {
                 return true
             }
         }
@@ -379,12 +449,18 @@ enum WAFDetector {
             return false
         }
 
+        let looksLikeDiscuzPage = discuzPageMarkers.contains { lowercased.contains($0) }
+        if !looksLikeDiscuzPage {
+            for marker in softWAFMarkers {
+                if lowercased.contains(marker.lowercased()) {
+                    return true
+                }
+            }
+        }
+
         // Mobile API endpoints always return JSON; receiving HTML or challenge status indicates WAF interception
         if isMobileAPI {
-            if mimeType.contains("text/html") {
-                return true
-            }
-            if lowercased.hasPrefix("<!doctype") || lowercased.hasPrefix("<html") || lowercased.hasPrefix("<script") {
+            if !lowercased.hasPrefix("{") && (mimeType.contains("text/html") || lowercased.hasPrefix("<!doctype") || lowercased.hasPrefix("<html") || lowercased.hasPrefix("<script")) {
                 return true
             }
             if [403, 405, 429, 520, 521, 522, 523, 524, 525].contains(statusCode) && !lowercased.hasPrefix("{") {
@@ -393,7 +469,7 @@ enum WAFDetector {
         }
 
         // Non-API endpoints (forum.php / misc.php) with blocking status and HTML challenge
-        if [403, 405, 429].contains(statusCode) && (mimeType.contains("text/html") || lowercased.hasPrefix("<!doctype") || lowercased.hasPrefix("<html")) {
+        if [403, 405, 429].contains(statusCode) && !looksLikeDiscuzPage && (mimeType.contains("text/html") || lowercased.hasPrefix("<!doctype") || lowercased.hasPrefix("<html")) {
             return true
         }
 

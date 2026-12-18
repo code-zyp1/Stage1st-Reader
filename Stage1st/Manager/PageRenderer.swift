@@ -190,11 +190,11 @@ extension PageRenderer {
                                 let isSmiley = resolvedSrc.lowercased().contains("/image/smiley/")
                                 if isSmiley || AppEnvironment.current.settings.displayImage.value == true || AppEnvironment.current.reachability.isReachableViaWiFi() {
                                     let schemeChangedImageSrcString = resolvedSrc
-                                        .s1_replace(pattern: "^https", with: "images")
-                                        .s1_replace(pattern: "^http", with: "image")
+                                        .s1_replace(pattern: "(?i)^https", with: "images")
+                                        .s1_replace(pattern: "(?i)^http", with: "image")
                                     imageElement.addAttribute(withName: "src", stringValue: schemeChangedImageSrcString)
                                 } else {
-                                    let placeholderURLString = templateBundle().path(forResource: "Placeholder", ofType: "png", inDirectory: "image")!
+                                    let placeholderURLString = templateBundle().path(forResource: "Placeholder", ofType: "png", inDirectory: "image") ?? ""
                                     imageElement.addAttribute(withName: "src", stringValue: placeholderURLString)
                                 }
 
@@ -202,18 +202,36 @@ extension PageRenderer {
                                     image.removeAttribute(forName: "src")
                                     image.addAttribute(withName: "src", stringValue: imageElement.attribute(forName: "src")?.stringValue ?? resolvedSrc)
                                 } else {
-                                    // Transform original image element to link element.
-                                    let linkElement = image
-                                    linkElement.name = "a"
-                                    linkElement.removeAttribute(forName: "src")
-                                    linkElement.removeAttribute(forName: "href")
-                                    linkElement.addAttribute(withName: "href", stringValue: "javascript:void(0);")
-                                    linkElement.removeAttribute(forName: "onclick")
-                                    let id = (imageElement.attribute(forName: "id")?.stringValue)!
-                                    let escapedSrc = resolvedSrc.replacingOccurrences(of: "'", with: "\\'")
-                                    let linkString = "window.webkit.messageHandlers.stage1st.postMessage({'type': 'image', 'src': '\(escapedSrc)', 'id': '\(id)'})"
-                                    linkElement.addAttribute(withName: "onclick", stringValue: linkString)
-                                    linkElement.addChild(imageElement)
+                                    let id = (imageElement.attribute(forName: "id")?.stringValue) ?? "\(floorID)-img\(imageIndexInCurrentFloor)"
+                                    let escapedSrc = resolvedSrc
+                                        .replacingOccurrences(of: "\\", with: "\\\\")
+                                        .replacingOccurrences(of: "'", with: "\\'")
+                                    let hasAnchorAncestor: Bool = {
+                                        var parent = image.parent
+                                        while let current = parent {
+                                            if current.name?.lowercased() == "a" { return true }
+                                            parent = current.parent
+                                        }
+                                        return false
+                                    }()
+                                    if hasAnchorAncestor {
+                                        image.removeAttribute(forName: "src")
+                                        image.addAttribute(withName: "id", stringValue: id)
+                                        image.addAttribute(withName: "src", stringValue: imageElement.attribute(forName: "src")?.stringValue ?? resolvedSrc)
+                                        let linkString = "event.preventDefault(); event.stopPropagation(); window.webkit.messageHandlers.stage1st.postMessage({'type': 'image', 'src': '\(escapedSrc)', 'id': '\(id)'}); return false;"
+                                        image.addAttribute(withName: "onclick", stringValue: linkString)
+                                    } else {
+                                        // Transform original image element to link element.
+                                        let linkElement = image
+                                        linkElement.name = "a"
+                                        linkElement.removeAttribute(forName: "src")
+                                        linkElement.removeAttribute(forName: "href")
+                                        linkElement.addAttribute(withName: "href", stringValue: "javascript:void(0);")
+                                        linkElement.removeAttribute(forName: "onclick")
+                                        let linkString = "window.webkit.messageHandlers.stage1st.postMessage({'type': 'image', 'src': '\(escapedSrc)', 'id': '\(id)'})"
+                                        linkElement.addAttribute(withName: "onclick", stringValue: linkString)
+                                        linkElement.addChild(imageElement)
+                                    }
                                 }
                             }
                         }
@@ -232,26 +250,47 @@ extension PageRenderer {
                 }
 
                 func processSpoilers(xmlDocument: DDXMLDocument) -> DDXMLDocument {
-                    let spoilerXpathList = [
-                        "//font[@color='LemonChiffon']",
-                        "//font[@color='Yellow']",
-                        "//font[@color='#fffacd']",
-                        "//font[@color='#FFFFCC']",
-                        "//font[@color='White']",
-                        "//font[@color='#ffffff']",
-                        "//font[@color='Black' or @color='black' or @color='#000000']/font[@style='background-color:Black' or @style='background-color:black']",
-                        "//font[@style='background-color:Black' or @style='background-color:black']/font[@color='Black' or @color='black' or @color='#000000']",
-                    ]
+                    let spoilerColors: Set<String> = ["lemonchiffon", "yellow", "#fffacd", "#ffffcc", "white", "#ffffff"]
+                    var spoilers = [DDXMLElement]()
+                    var seen = Set<ObjectIdentifier>()
 
-                    let spoilers = spoilerXpathList
-                        .map { (try? xmlDocument.nodes(forXPath: $0)) as? [DDXMLElement] }
-                        .compactMap { $0 } // [[T]?] -> [[T]]
-                        .flatMap { $0 } // [[T]] -> [T]
+                    if let allFonts = (try? xmlDocument.nodes(forXPath: "//font")) as? [DDXMLElement] {
+                        for font in allFonts {
+                            let colorVal = (font.attribute(forName: "color")?.stringValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                            let styleVal = (font.attribute(forName: "style")?.stringValue ?? "").replacingOccurrences(of: " ", with: "").lowercased()
+                            let isLightSpoiler = spoilerColors.contains(colorVal)
+                            let hasBlackBg = styleVal.contains("background-color:black") || styleVal.contains("background-color:#000")
+                            let isBlackText = colorVal == "black" || colorVal == "#000000" || colorVal == "#000"
+                            let parentFont = font.parent as? DDXMLElement
+                            let parentColor = (parentFont?.attribute(forName: "color")?.stringValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                            let parentStyle = (parentFont?.attribute(forName: "style")?.stringValue ?? "").replacingOccurrences(of: " ", with: "").lowercased()
+                            let isBlackOnBlack = (hasBlackBg && (isBlackText || parentColor == "black" || parentColor == "#000000" || parentColor == "#000"))
+                                || (isBlackText && (parentStyle.contains("background-color:black") || parentStyle.contains("background-color:#000")))
+
+                            if isLightSpoiler || isBlackOnBlack {
+                                let target: DDXMLElement = (isBlackOnBlack && parentFont != nil && (parentColor == "black" || parentColor == "#000000" || parentStyle.contains("background-color:black") || parentStyle.contains("background-color:#000")))
+                                    ? parentFont!
+                                    : font
+                                let oid = ObjectIdentifier(target)
+                                if !seen.contains(oid) {
+                                    seen.insert(oid)
+                                    spoilers.append(target)
+                                }
+                            }
+                        }
+                    }
 
                     for spoilerElement in spoilers {
                         spoilerElement.removeAttribute(forName: "color")
+                        spoilerElement.removeAttribute(forName: "style")
+                        if let nestedFonts = (try? spoilerElement.nodes(forXPath: ".//font")) as? [DDXMLElement] {
+                            for nested in nestedFonts {
+                                nested.removeAttribute(forName: "color")
+                                nested.removeAttribute(forName: "style")
+                            }
+                        }
                         spoilerElement.name = "div"
-                        spoilerElement.addAttribute(withName: "style", stringValue: "display:none;")
+                        spoilerElement.addAttribute(withName: "style", stringValue: "display:none;padding:6px;margin:4px 0;")
                         let index = spoilerElement.index
                         if let parentElement = spoilerElement.parent as? DDXMLElement {
                             spoilerElement.detach()
@@ -260,7 +299,7 @@ extension PageRenderer {
                             let buttonElement = DDXMLElement(name: "input")
                             buttonElement.addAttribute(withName: "value", stringValue: "显示反白内容")
                             buttonElement.addAttribute(withName: "type", stringValue: "button")
-                            buttonElement.addAttribute(withName: "style", stringValue: "width:80px;font-size:10px;margin:0px;padding:0px;")
+                            buttonElement.addAttribute(withName: "style", stringValue: "font-size:12px;margin:2px 0;padding:4px 10px;border-radius:4px;")
                             buttonElement.addAttribute(withName: "onclick", stringValue: "var e = this.parentNode.getElementsByTagName('div')[0];e.style.display = '';e.style.border = '#aaa 1px solid';this.style.display = 'none';")
 
                             let containerElement = DDXMLElement(name: "div")
@@ -326,8 +365,8 @@ extension PageRenderer {
                             let displaySrc: String
                             if shouldLoad {
                                 displaySrc = resolvedSrc
-                                    .s1_replace(pattern: "^https", with: "images")
-                                    .s1_replace(pattern: "^http", with: "image")
+                                    .s1_replace(pattern: "(?i)^https", with: "images")
+                                    .s1_replace(pattern: "(?i)^http", with: "image")
                             } else {
                                 displaySrc = templateBundle().path(forResource: "Placeholder", ofType: "png", inDirectory: "image") ?? resolvedSrc
                             }
@@ -362,18 +401,25 @@ extension PageRenderer {
                 ]
 
                 let processedDocument = processes.reduce(xmlDocument) { data, process in process(data) }
+                if let tdNode = (try? processedDocument.nodes(forXPath: "//td[@class='t_f']"))?.first {
+                    let serialized = tdNode.xmlString(withOptions: UInt(XMLNodePrettyPrint))
+                    if !serialized.isEmpty {
+                        return serialized.replacingOccurrences(of: "<br></br>", with: "<br />")
+                    }
+                }
                 let processedString = processedDocument.xmlString(withOptions: UInt(XMLNodePrettyPrint)) as NSString
-                let clamppedString = processedString.substring(with: NSRange(
-                    location: 183,
-                    length: processedString.length - 183 - 17
-                ))
-
-                guard clamppedString.count > 0 else {
-                    S1LogError("[ContentViewModel] Fail to modify image: \(HTMLString)")
-                    return HTMLString
+                if processedString.length > 200 {
+                    let clamppedString = processedString.substring(with: NSRange(
+                        location: 183,
+                        length: processedString.length - 183 - 17
+                    ))
+                    if !clamppedString.isEmpty {
+                        return clamppedString.replacingOccurrences(of: "<br></br>", with: "<br />")
+                    }
                 }
 
-                return clamppedString.replacingOccurrences(of: "<br></br>", with: "<br />")
+                S1LogError("[PageRenderer] Fail to extract serialized td for floor \(floorID); falling back")
+                return fallbackRewriteImages(in: HTMLString)
             }
 
             guard let content = content else {
@@ -410,13 +456,25 @@ extension PageRenderer {
         }
 
         func processAttachments(attachmentImageURLs: [String: URL]) -> [[String: String]] {
-            return attachmentImageURLs.map { attachmentID, attachmentURL in
-                [
-                    "url": attachmentURL.absoluteString.s1_replace(pattern: "^http", with: "image"),
-                    "trueURL": attachmentURL.absoluteString,
-                    "ID": attachmentID,
-                ]
-            }
+            let shouldLoad = AppEnvironment.current.settings.displayImage.value == true
+                || AppEnvironment.current.reachability.isReachableViaWiFi()
+            let placeholderPath = templateBundle().path(forResource: "Placeholder", ofType: "png", inDirectory: "image") ?? ""
+            return attachmentImageURLs
+                .sorted { (Int($0.key) ?? Int.max) < (Int($1.key) ?? Int.max) }
+                .map { attachmentID, attachmentURL in
+                    let resolved = NetworkSessionPolicy.normalizeForumOriginURL(attachmentURL.absoluteString)
+                    let displayURL = shouldLoad
+                        ? resolved.s1_replace(pattern: "(?i)^https", with: "images").s1_replace(pattern: "(?i)^http", with: "image")
+                        : placeholderPath
+                    let escapedTrueURL = resolved
+                        .replacingOccurrences(of: "\\", with: "\\\\")
+                        .replacingOccurrences(of: "'", with: "\\'")
+                    return [
+                        "url": displayURL,
+                        "trueURL": escapedTrueURL,
+                        "ID": attachmentID,
+                    ]
+                }
         }
 
         func escapePollHTML(_ text: String) -> String {
@@ -567,15 +625,16 @@ extension PageRenderer {
             return html
         }
 
+        let isBlocked = userIsBlocked(with: floor.author.id)
         return [
             "index-mark": processIndexMark(indexMark: floor.indexMark),
             "author-ID": floor.author.id,
             "author-name": processAuthor(floor: floor),
             "post-time": floor.creationDate?.s1_gracefulDateTimeString() ?? "无日期",
             "ID": "\(floor.id)",
-            "poll": renderPollHTML(for: floor.poll),
-            "content": userIsBlocked(with: floor.author.id) ? "<td class=\"t_f\"><div class=\"s1-alert\">该用户已被您屏蔽</i></td>" : processContent(content: floor.content),
-            "attachments": processAttachments(attachmentImageURLs: floor.floatingAttachments),
+            "poll": isBlocked ? nil : renderPollHTML(for: floor.poll),
+            "content": isBlocked ? "<td class=\"t_f\" id=\"postmessage_\(floor.id)\"><div class=\"s1-alert\">该用户已被您屏蔽</div></td>" : processContent(content: floor.content),
+            "attachments": isBlocked ? [] : processAttachments(attachmentImageURLs: floor.floatingAttachments),
             "is-first": isFirstInPage,
         ]
     }

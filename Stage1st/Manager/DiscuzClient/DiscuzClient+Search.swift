@@ -40,7 +40,7 @@ public extension DiscuzClient {
             case .success(let response):
                 completion(Self.parseSearchResponse(response, page: 1))
             case .failure(let error):
-                completion(.failure(DiscuzError.serverError(message: error.localizedDescription)))
+                completion(.failure(error))
             }
         }
     }
@@ -69,7 +69,7 @@ public extension DiscuzClient {
             case .success(let response):
                 completion(Self.parseSearchResponse(response, page: page))
             case .failure(let error):
-                completion(.failure(DiscuzError.serverError(message: error.localizedDescription)))
+                completion(.failure(error))
             }
         }
     }

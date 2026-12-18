@@ -21,11 +21,16 @@ public extension DiscuzClient {
         }
 
         let normalizedURLString: String
-        if cleanedReference.hasPrefix("http://") || cleanedReference.hasPrefix("https://") {
-            normalizedURLString = cleanedReference
+        if cleanedReference.lowercased().hasPrefix("http://") || cleanedReference.lowercased().hasPrefix("https://") {
+            normalizedURLString = NetworkSessionPolicy.normalizeForumOriginURL(cleanedReference)
+        } else if cleanedReference.hasPrefix("/") {
+            if let base = URL(string: baseURL()), let scheme = base.scheme, let host = base.host {
+                normalizedURLString = "\(scheme)://\(host)\(cleanedReference)"
+            } else {
+                normalizedURLString = baseURL() + cleanedReference
+            }
         } else {
-            let trimmed = cleanedReference.hasPrefix("/") ? String(cleanedReference.dropFirst()) : cleanedReference
-            normalizedURLString = baseURL() + "/" + trimmed
+            normalizedURLString = baseURL() + "/" + cleanedReference
         }
 
         let originalQueries = Parser.extractQuerys(from: normalizedURLString)
@@ -49,23 +54,33 @@ public extension DiscuzClient {
                     return
                 }
 
-                // Fallback: extract canonical thread URL (scoped to originalTID when known) from redirected HTML.
-                let canonicalPattern: String
-                if let tidStr = originalTIDString, !tidStr.isEmpty {
-                    canonicalPattern = #"thread-\#(tidStr)-([0-9]+)-[0-9]+\.html"#
-                } else {
-                    canonicalPattern = #"rel=["']canonical["'][^>]*href=["'][^"']*(thread-[0-9]+-[0-9]+-[0-9]+\.html)"#
-                }
+                // Fallback: prefer <link rel="canonical"> before bare thread-TID-PAGE-1.html (which can match breadcrumbs).
+                let canonicalTagPattern = #"rel=["']canonical["'][^>]*href=["'][^"']*(thread-[0-9]+-[0-9]+-[0-9]+\.html)"#
                 if let matched = S1Global.regexExtract(
                     from: response.bodyText,
-                    withPattern: canonicalPattern,
-                    andColums: [originalTIDString != nil ? 0 : 1]
+                    withPattern: canonicalTagPattern,
+                    andColums: [1]
                 )?.first, let topic = Parser.extractTopic(from: matched) {
                     if topic.locateFloorIDTag == nil, let pid = originalPID, !pid.isEmpty {
                         topic.locateFloorIDTag = "pid\(pid)"
                     }
                     completion(.success(topic))
                     return
+                }
+
+                if let tidStr = originalTIDString, !tidStr.isEmpty {
+                    let scopedPattern = #"thread-\#(tidStr)-([0-9]+)-[0-9]+\.html"#
+                    if let matched = S1Global.regexExtract(
+                        from: response.bodyText,
+                        withPattern: scopedPattern,
+                        andColums: [0]
+                    )?.first, let topic = Parser.extractTopic(from: matched) {
+                        if topic.locateFloorIDTag == nil, let pid = originalPID, !pid.isEmpty {
+                            topic.locateFloorIDTag = "pid\(pid)"
+                        }
+                        completion(.success(topic))
+                        return
+                    }
                 }
 
                 if let tidStr = originalTIDString, let tid = Int(tidStr) {

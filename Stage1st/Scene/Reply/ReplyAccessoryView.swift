@@ -124,4 +124,8 @@ extension ReplyAccessoryView {
         animateButtonTap(button)
         self.delegate?.accessoryView(self, didTappedUploadImageButton: button)
     }
+
+    func resetFaceButton() {
+        faceButton.setImage(UIImage(named: "MahjongFaceButton"), for: .normal)
+    }
 }

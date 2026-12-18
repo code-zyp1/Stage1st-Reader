@@ -284,4 +284,36 @@ extension S1Topic {
             message = topic.message
         }
     }
+
+    /// Merges a freshly parsed/resolved topic with any locally persisted traced topic (preserving favorite & history),
+    /// optionally converting Stage1st web 30-posts/page `lastViewedPage` into the app's configured `postPerPage`.
+    static func mergedWithTraced(_ resolvedTopic: S1Topic, convertWebPageToAppPage: Bool, tracedOverride: S1Topic? = nil) -> S1Topic {
+        let targetTopic: S1Topic
+        let existing = tracedOverride ?? AppEnvironment.current.dataCenter.traced(topicID: resolvedTopic.topicID.intValue)
+        if let traced = existing?.copy() as? S1Topic {
+            targetTopic = traced
+            if let title = resolvedTopic.title, !title.isEmpty {
+                targetTopic.title = title
+            }
+            if let fid = resolvedTopic.fID, fid.intValue > 0 {
+                targetTopic.fID = fid
+            }
+        } else {
+            targetTopic = resolvedTopic.copy() as? S1Topic ?? resolvedTopic
+        }
+
+        if let rawPage = resolvedTopic.lastViewedPage?.intValue, rawPage >= 1 {
+            if convertWebPageToAppPage {
+                let appPPP = max(1, AppEnvironment.current.settings.postPerPage.value)
+                let mappedPage = max(1, ((rawPage - 1) * 30) / appPPP + 1)
+                targetTopic.lastViewedPage = NSNumber(value: mappedPage)
+            } else {
+                targetTopic.lastViewedPage = NSNumber(value: rawPage)
+            }
+        }
+        if let tag = resolvedTopic.locateFloorIDTag, !tag.isEmpty {
+            targetTopic.locateFloorIDTag = tag
+        }
+        return targetTopic
+    }
 }

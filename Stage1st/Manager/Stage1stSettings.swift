@@ -84,7 +84,7 @@ class Stage1stSettings: DefaultsBasedSettings {
         ])
         bind(property: forumBundle, to: .forumBundle, defaultValue: """
         {
-          "date": 605274000,
+          "date": 799000000,
           "forums": [
             {
               "id": 4,
@@ -352,7 +352,10 @@ private extension Stage1stSettings {
                 bundleChanged = true
             }
 
-            if bundleChanged, let updated = try? JSONEncoder().encode(ForumBundle(date: bundle.date, forums: forums)) {
+            let minBundledDate = Date(timeIntervalSinceReferenceDate: 799000000)
+            let effectiveDate = max(bundle.date, minBundledDate)
+            if bundleChanged || bundle.date < minBundledDate,
+               let updated = try? JSONEncoder().encode(ForumBundle(date: effectiveDate, forums: forums)) {
                 forumBundle.value = updated
                 S1LogInfo("[Settings] Migrated forumBundle: added/updated fid 157 (归墟)")
             }

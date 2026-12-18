@@ -18,6 +18,7 @@ final class TopicComposeViewController: UIViewController {
     let textView = UITextView()
 
     let hud = Hud()
+    private var isSubmitting = false
 
     init(forumID: Int) {
         assert(forumID != 0)
@@ -46,13 +47,29 @@ final class TopicComposeViewController: UIViewController {
         )
         navigationItem.title = "创建主题"
 
+        let colorManager = AppEnvironment.current.colorManager
+        let isDark = colorManager.isDarkTheme()
+        let bgColor = colorManager.colorForKey("reply.background")
+        let textColor = colorManager.colorForKey("reply.text")
+        let tintColor = colorManager.colorForKey("reply.tint")
+
+        overrideUserInterfaceStyle = isDark ? .dark : .light
+        view.backgroundColor = bgColor
+
         textField.placeholder = "标题"
-        textField.backgroundColor = .white
+        textField.backgroundColor = bgColor
+        textField.textColor = textColor
+        textField.tintColor = tintColor
+        textField.keyboardAppearance = isDark ? .dark : .default
         view.addSubview(textField)
 
         view.addSubview(separatorView)
 
-        textView.backgroundColor = .white
+        textView.backgroundColor = bgColor
+        textView.textColor = textColor
+        textView.tintColor = tintColor
+        textView.font = UIFont.systemFont(ofSize: 16.0)
+        textView.keyboardAppearance = isDark ? .dark : .default
         view.addSubview(textView)
 
         view.addSubview(hud)
@@ -70,7 +87,7 @@ final class TopicComposeViewController: UIViewController {
 
         textView.snp.makeConstraints { (make) in
             make.leading.trailing.equalTo(view)
-            make.top.equalTo(textField.snp.bottom)
+            make.top.equalTo(separatorView.snp.bottom)
             make.bottom.equalTo(view)
         }
 
@@ -84,6 +101,7 @@ extension TopicComposeViewController {
 
     @objc
     func submitAction() {
+        guard !isSubmitting else { return }
         let subject = (textField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let message = (textView.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !subject.isEmpty else {
@@ -102,6 +120,9 @@ extension TopicComposeViewController {
             return
         }
 
+        isSubmitting = true
+        navigationItem.rightBarButtonItem?.isEnabled = false
+        view.endEditing(true)
         hud.showLoadingIndicator()
         AppEnvironment.current.apiService.newTopic(
             forumID: self.forumID,
@@ -114,6 +135,8 @@ extension TopicComposeViewController {
         ) { [weak self] (result) in
             guard let strongSelf = self else { return }
             DispatchQueue.main.async {
+                strongSelf.isSubmitting = false
+                strongSelf.navigationItem.rightBarButtonItem?.isEnabled = true
                 switch result {
                 case .success:
                     strongSelf.hud.hide(delay: 0.0)

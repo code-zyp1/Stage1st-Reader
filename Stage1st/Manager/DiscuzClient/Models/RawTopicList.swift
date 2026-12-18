@@ -83,7 +83,15 @@ public struct RawTopicList: Decodable {
             self.formhash = container.s1FlexStringOptional(.formhash)
             self.notice = try? container.decode(NoticeCount.self, forKey: .notice)
             self.forum = try? container.decode(RawForum.self, forKey: .forum)
-            self.threadList = try? container.decode([Thread].self, forKey: .threadList)
+            if let threads = try? container.decode([Thread].self, forKey: .threadList) {
+                self.threadList = threads
+            } else if let threadDict = try? container.decode([String: Thread].self, forKey: .threadList) {
+                self.threadList = threadDict
+                    .sorted { (Int($0.key) ?? Int.max) < (Int($1.key) ?? Int.max) }
+                    .map { $0.value }
+            } else {
+                self.threadList = nil
+            }
         }
     }
     public let variables: Variables?
@@ -94,5 +102,12 @@ public struct RawTopicList: Decodable {
         case variables = "Variables"
         case message = "Message"
         case error
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.variables = try? container.decode(Variables.self, forKey: .variables)
+        self.message = try? container.decode(RawMessage.self, forKey: .message)
+        self.error = container.s1FlexStringOptional(.error)
     }
 }

@@ -118,9 +118,11 @@ extension ContainerViewController {
 
     func setupSubviews() {
 
+        addChild(theTabBarController)
         view.addSubview(scrollTabBar)
+        theTabBarController.didMove(toParent: self)
 
-        pasteboardToast.alpha = 5.0
+        pasteboardToast.alpha = 0.0
         view.addSubview(pasteboardToast)
 
         scrollTabBar.snp.makeConstraints { (make) in
@@ -235,7 +237,7 @@ extension ContainerViewController {
                                 make.leading.equalTo(self.view.snp.trailing).offset(8.0)
                             })
                             self.view.layoutIfNeeded()
-                            self.pasteboardToast.alpha = 5.0
+                            self.pasteboardToast.alpha = 0.0
                         }
                     }
                     self.pasteboardAnimator.startAnimation()
@@ -270,21 +272,20 @@ extension ContainerViewController {
                     return
                 }
 
-                let topicID = topic.topicID
-                let processedTopic = AppEnvironment.current.dataCenter.traced(topicID: topicID.intValue) ?? topic
+                let processedTopic = S1Topic.mergedWithTraced(topic, convertWebPageToAppPage: false)
                 self.navigationController?.pushViewController(ContentViewController(topic: processedTopic), animated: true)
                 UIPasteboard.general.string = ""
             }
 
-            func setupPasteboardChecker() {
-                Task {
-                    S1LogVerbose("Change count: \(UIPasteboard.general.changeCount)")
+            NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)
+                .merge(with: NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification))
+                .receive(on: DispatchQueue.main)
+                .sink { [weak self] _ in
+                    guard let self = self, AppEnvironment.current.settings.enableOpenPasteboardLink.value else { return }
                     self.pasteboardChangeCount.send(UIPasteboard.general.changeCount)
-                    try await Task.sleep(nanoseconds:1_000_000_000)
-                    setupPasteboardChecker()
                 }
-            }
-            setupPasteboardChecker()
+                .store(in: &bag)
+            self.pasteboardChangeCount.send(UIPasteboard.general.changeCount)
         }
     }
 

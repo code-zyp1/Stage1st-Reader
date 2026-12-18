@@ -101,23 +101,25 @@ class ServerAddress: NSObject, NSCoding {
     }
 
     init?(record: CKRecord) {
-        guard let mainURL = record["mainURL"] as? String else {
-            S1LogError("No mainURL in \(record)")
+        guard let rawMainURL = record["mainURL"] as? String,
+              let mainURL = ServerAddress.normalizedBaseURL(from: rawMainURL) else {
+            S1LogError("No valid mainURL in \(record)")
             return nil
         }
 
         self.main = mainURL
-        self.page = record["pageURL"] as? String ?? mainURL
-        self.api = record["apiURL"] as? String ?? mainURL
+        self.page = (record["pageURL"] as? String).flatMap { ServerAddress.normalizedBaseURL(from: $0) } ?? mainURL
+        self.api = (record["apiURL"] as? String).flatMap { ServerAddress.normalizedBaseURL(from: $0) } ?? mainURL
         self.used = record["usedURLs"] as? [String] ?? [String]()
         self.lastUpdateDate = record.modificationDate ?? Date.distantPast
     }
 
     required init?(coder aDecoder: NSCoder) {
         guard
-            let mainURL = aDecoder.decodeObject(forKey: Constants.mainURLKey) as? String,
-            let pageURL = aDecoder.decodeObject(forKey: Constants.pageURLKey) as? String,
-            let apiURL = aDecoder.decodeObject(forKey: Constants.apiURLKey) as? String,
+            let rawMainURL = aDecoder.decodeObject(forKey: Constants.mainURLKey) as? String,
+            let mainURL = ServerAddress.normalizedBaseURL(from: rawMainURL),
+            let rawPageURL = aDecoder.decodeObject(forKey: Constants.pageURLKey) as? String,
+            let rawApiURL = aDecoder.decodeObject(forKey: Constants.apiURLKey) as? String,
             let usedURLs = aDecoder.decodeObject(forKey: Constants.usedURLsKey) as? [String],
             let lastUpdateDate = aDecoder.decodeObject(forKey: Constants.lastUpdateDateKey) as? Date
         else {
@@ -125,8 +127,8 @@ class ServerAddress: NSObject, NSCoding {
         }
 
         main = mainURL
-        page = pageURL
-        api = apiURL
+        page = ServerAddress.normalizedBaseURL(from: rawPageURL) ?? mainURL
+        api = ServerAddress.normalizedBaseURL(from: rawApiURL) ?? mainURL
         used = usedURLs
         self.lastUpdateDate = lastUpdateDate
     }
@@ -215,7 +217,8 @@ extension ServerAddress {
             return nil
         }
         let cleaned = cleanAmpersands(url.absoluteString)
-        return URL(string: cleaned) ?? url
+        let normalized = NetworkSessionPolicy.normalizeForumOriginURL(cleaned)
+        return URL(string: normalized) ?? URL(string: cleaned) ?? url
     }
 
     func isPrefered(to serverAddress: ServerAddress) -> Bool {

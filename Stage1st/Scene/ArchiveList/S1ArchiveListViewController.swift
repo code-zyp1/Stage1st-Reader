@@ -190,19 +190,12 @@ class S1ArchiveListViewController: UIViewController {
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
 
-        if
-            searchBar.subviews.count > 0,
-            searchBar.subviews[0].subviews.count > 1,
-            searchBar.subviews[0].subviews[1].isKind(of: NSClassFromString("UISearchBarTextField")!)
-        {
-            let textFieldFrame = searchBar.subviews[0].subviews[1].frame
-            let wrapperHeight = 2 * textFieldFrame.origin.y + textFieldFrame.height
-            if self.searchBarWrapperView.frame.height != wrapperHeight && wrapperHeight != 0 {
-                self.searchBarWrapperView.frame = mutate(self.searchBarWrapperView.frame) { (value: inout CGRect) in
-                    value.size.height = wrapperHeight
-                }
-                self.tableView.tableHeaderView = self.searchBarWrapperView
-            }
+        let targetWidth = max(tableView.bounds.width, view.bounds.width)
+        guard targetWidth > 0 else { return }
+        let fittedHeight = max(44.0, searchBar.sizeThatFits(CGSize(width: targetWidth, height: .greatestFiniteMagnitude)).height)
+        if abs(self.searchBarWrapperView.frame.height - fittedHeight) > 0.5 || abs(self.searchBarWrapperView.frame.width - targetWidth) > 0.5 {
+            self.searchBarWrapperView.frame = CGRect(x: 0.0, y: 0.0, width: targetWidth, height: fittedHeight)
+            self.tableView.tableHeaderView = self.searchBarWrapperView
         }
     }
 
@@ -238,9 +231,12 @@ class S1ArchiveListViewController: UIViewController {
 
 extension S1ArchiveListViewController {
     @objc func settings(_ sender: Any) {
-        let storyboard = UIStoryboard(name: "Settings", bundle: nil)
-        let settingsViewController = storyboard.instantiateViewController(withIdentifier: "SettingsNavigation")
-        self.present(settingsViewController, animated: true, completion: nil)
+        let feedback = UIImpactFeedbackGenerator(style: .light)
+        feedback.impactOccurred()
+        let settingsVC = ModernSettingsViewController()
+        let nav = UINavigationController(rootViewController: settingsVC)
+        nav.modalPresentationStyle = .pageSheet
+        self.present(nav, animated: true, completion: nil)
     }
 
     @objc func notification(_ sender: Any) {

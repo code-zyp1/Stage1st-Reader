@@ -56,8 +56,8 @@ class ContentViewModel: NSObject, PageRenderer {
 
         super.init()
 
-        if topic.favorite == nil {
-            topic.favorite = NSNumber(value: false)
+        if self.topic.favorite == nil {
+            self.topic.favorite = NSNumber(value: false)
         }
 
         if let lastViewedPosition = topic.lastViewedPosition?.doubleValue, let lastViewedPage = topic.lastViewedPage?.intValue {

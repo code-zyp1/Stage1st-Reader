@@ -54,11 +54,7 @@ h1 {
 }
 
 center {
-    display: none;
-}
-
-button {
-    display: none;
+    text-align: center;
 }
 
 .quote {

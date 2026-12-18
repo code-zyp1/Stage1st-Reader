@@ -53,14 +53,30 @@ class CacheDatabaseManager: NSObject {
         if let instance = instance {
             cacheDatabase = instance
         } else {
-            try! FileManager.default.removeItem(at: URL(fileURLWithPath: path))
-            cacheDatabase = YapDatabase(
+            let dbURL = URL(fileURLWithPath: path)
+            try? FileManager.default.createDirectory(at: dbURL.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: nil)
+            if FileManager.default.fileExists(atPath: path) {
+                try? FileManager.default.removeItem(at: dbURL)
+            }
+            if let recreated = YapDatabase(
                 path: path,
                 objectSerializer: serializer,
                 objectDeserializer: deserializer,
                 metadataSerializer: YapDatabase.defaultSerializer(),
                 metadataDeserializer: YapDatabase.defaultDeserializer()
-            )!
+            ) {
+                cacheDatabase = recreated
+            } else {
+                let fallbackPath = NSTemporaryDirectory() + "Stage1stCacheFallback.sqlite"
+                try? FileManager.default.removeItem(atPath: fallbackPath)
+                cacheDatabase = YapDatabase(
+                    path: fallbackPath,
+                    objectSerializer: serializer,
+                    objectDeserializer: deserializer,
+                    metadataSerializer: YapDatabase.defaultSerializer(),
+                    metadataDeserializer: YapDatabase.defaultDeserializer()
+                )!
+            }
         }
 
         readConnection = cacheDatabase.newConnection()
@@ -98,13 +114,15 @@ class CacheDatabaseManager: NSObject {
         readConnection.read { transaction in
             result = transaction.object(forKey: key, inCollection: collectionPageFloors) as? [Floor]
         }
-        backgroundWriteConnection.asyncReadWrite { transaction in
-            if let originMetadata = transaction.metadata(forKey: key, inCollection: collectionPageFloors) as? [String: Any] {
-                var mutableOriginMetadata = originMetadata
-                mutableOriginMetadata[metadataLastUsed] = Date()
-                transaction.replaceMetadata(mutableOriginMetadata, forKey: key, inCollection: collectionPageFloors)
-            } else {
-                transaction.replaceMetadata([metadataLastUsed: Date()], forKey: key, inCollection: collectionPageFloors)
+        if result != nil {
+            backgroundWriteConnection.asyncReadWrite { transaction in
+                if let originMetadata = transaction.metadata(forKey: key, inCollection: collectionPageFloors) as? [String: Any] {
+                    var mutableOriginMetadata = originMetadata
+                    mutableOriginMetadata[metadataLastUsed] = Date()
+                    transaction.replaceMetadata(mutableOriginMetadata, forKey: key, inCollection: collectionPageFloors)
+                } else {
+                    transaction.replaceMetadata([metadataLastUsed: Date()], forKey: key, inCollection: collectionPageFloors)
+                }
             }
         }
         return result

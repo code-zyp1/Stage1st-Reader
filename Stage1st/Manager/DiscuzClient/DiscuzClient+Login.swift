@@ -155,29 +155,40 @@ public extension DiscuzClient {
         }
     }
 
-    func clearAuthCookiesOnly() {
+    func clearAuthCookiesOnly(completion: (() -> Void)? = nil) {
         let cookieStorage = AppEnvironment.current.cookieStorage
         if let cookies = cookieStorage.cookies {
             for cookie in cookies where NetworkSessionPolicy.isDiscuzAuthCookie(cookie) {
                 cookieStorage.deleteCookie(cookie)
             }
         }
+        CookieSyncManager.shared.persistSharedCookies()
+        WebKitBridgeTransport.shared.invalidateOrigin()
+
         DispatchQueue.main.async {
             let store = WKWebsiteDataStore.default().httpCookieStore
             store.getAllCookies { cookies in
+                let group = DispatchGroup()
                 for cookie in cookies where NetworkSessionPolicy.isDiscuzAuthCookie(cookie) {
-                    store.delete(cookie, completionHandler: nil)
+                    group.enter()
+                    store.delete(cookie) {
+                        group.leave()
+                    }
+                }
+                group.notify(queue: .main) {
+                    CookieSyncManager.shared.persistSharedCookies()
+                    completion?()
                 }
             }
         }
-        CookieSyncManager.shared.persistSharedCookies()
     }
 
-    func logOut(_ completionHandler: () -> Void = {}) {
-        clearAuthCookiesOnly()
-        AppEnvironment.current.settings.removeValue(for: .currentUsername) // TODO: move this to finish block.
-        NotificationCenter.default.post(name: DiscuzClient.loginStatusDidChangeNotification, object: nil)
-        completionHandler()
+    func logOut(_ completionHandler: @escaping () -> Void = {}) {
+        AppEnvironment.current.settings.removeValue(for: .currentUsername)
+        clearAuthCookiesOnly {
+            NotificationCenter.default.post(name: DiscuzClient.loginStatusDidChangeNotification, object: nil)
+            completionHandler()
+        }
     }
 
     func isInLogin() -> Bool { // TODO: check cookies rather than a global state.

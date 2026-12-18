@@ -67,14 +67,26 @@ class NoticeViewController: UIViewController {
                 guard let strongSelf = self else { return }
                 let colorManager = AppEnvironment.current.colorManager
                 strongSelf.loadingIndicator.style = .medium
+                strongSelf.view.backgroundColor = colorManager.colorForKey("notice.background")
                 strongSelf.collectionView.backgroundColor = colorManager.colorForKey("notice.background")
 
-                strongSelf.navigationController?.navigationBar.barTintColor = colorManager.colorForKey("appearance.navigationbar.bartint")
-                strongSelf.navigationController?.navigationBar.tintColor = colorManager.colorForKey("appearance.navigationbar.tint")
-                strongSelf.navigationController?.navigationBar.titleTextAttributes = [
-                    .foregroundColor: colorManager.colorForKey("appearance.navigationbar.title"),
+                let barTint = colorManager.colorForKey("appearance.navigationbar.bartint")
+                let tint = colorManager.colorForKey("appearance.navigationbar.tint")
+                let titleColor = colorManager.colorForKey("appearance.navigationbar.title")
+                strongSelf.navigationBar.barTintColor = barTint
+                strongSelf.navigationBar.tintColor = tint
+                strongSelf.navigationBar.titleTextAttributes = [
+                    .foregroundColor: titleColor,
                     .font: UIFont.boldSystemFont(ofSize: 17.0)
                 ]
+                if #available(iOS 13.0, *) {
+                    let appearance = UINavigationBarAppearance()
+                    appearance.configureWithOpaqueBackground()
+                    appearance.backgroundColor = barTint
+                    appearance.titleTextAttributes = [.foregroundColor: titleColor, .font: UIFont.boldSystemFont(ofSize: 17.0)]
+                    strongSelf.navigationBar.standardAppearance = appearance
+                    strongSelf.navigationBar.scrollEdgeAppearance = appearance
+                }
 
                 strongSelf.collectionView.reloadData()
 
@@ -200,10 +212,10 @@ extension NoticeViewController {
                 models.compactMap { try? NoticeCell.ViewModel(notice: $0) }
             }
 
-        isEmptyViewHidden <~ state.map { state in
+        isEmptyViewHidden <~ state.combineLatest(with: cellViewModels).map { state, items in
             switch state {
-            case .loaded(let data), .allLoaded(let data):
-                return !data.isEmpty
+            case .loaded, .allLoaded:
+                return !items.isEmpty
             case .loading, .error, .fetchingMore:
                 return true
             }
@@ -312,20 +324,24 @@ extension NoticeViewController: UICollectionViewDelegateFlowLayout {
     func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
         collectionView.deselectItem(at: indexPath, animated: true)
 
+        guard indexPath.item < cellViewModels.value.count else { return }
         let cellViewModel = cellViewModels.value[indexPath.item]
 
         refreshHUD.showLoadingIndicator()
         AppEnvironment.current.apiService.findPost(withPath: cellViewModel.path) { [weak self] (result) in
             guard let strongSelf = self else { return }
-            switch result {
-            case .success(let topic):
-                strongSelf.refreshHUD.hide(delay: 0.0)
-                let contentViewModel = ContentViewModel(topic: topic)
-                let contentViewController = ContentViewController(viewModel: contentViewModel)
-                strongSelf.navigationController?.pushViewController(contentViewController, animated: true)
-            case .failure(let error):
-                strongSelf.refreshHUD.show(message: "\(error.localizedDescription)")
-                strongSelf.refreshHUD.hide(delay: 2.0)
+            DispatchQueue.main.async {
+                switch result {
+                case .success(let resolvedTopic):
+                    strongSelf.refreshHUD.hide(delay: 0.0)
+                    let targetTopic = S1Topic.mergedWithTraced(resolvedTopic, convertWebPageToAppPage: true)
+                    let contentViewModel = ContentViewModel(topic: targetTopic)
+                    let contentViewController = ContentViewController(viewModel: contentViewModel)
+                    strongSelf.navigationController?.pushViewController(contentViewController, animated: true)
+                case .failure(let error):
+                    strongSelf.refreshHUD.show(message: "\(error.localizedDescription)")
+                    strongSelf.refreshHUD.hide(delay: 2.0)
+                }
             }
         }
     }
@@ -344,8 +360,14 @@ private class EmptyView: UIView {
         label.numberOfLines = 0
 
         AppEnvironment.current.settings.currentUsername
+            .receive(on: DispatchQueue.main)
             .map { (username) -> String in
-                return username == nil ? "未登录" : "无信息"
+                let hasAuthCookie = (AppEnvironment.current.cookieStorage.cookies ?? []).contains {
+                    NetworkSessionPolicy.cookieMatchesCurrentForum($0)
+                        && $0.name.lowercased().hasSuffix("_auth")
+                        && !$0.value.isEmpty
+                }
+                return (username == nil && !hasAuthCookie) ? "未登录" : "暂无回复提醒"
             }
             .assign(to: \.text, on: label)
             .store(in: &bag)

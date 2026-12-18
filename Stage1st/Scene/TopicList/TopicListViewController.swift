@@ -233,19 +233,12 @@ extension TopicListViewController {
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
 
-        if
-            searchBar.subviews.count > 0,
-            searchBar.subviews[0].subviews.count > 1,
-            searchBar.subviews[0].subviews[1].isKind(of: NSClassFromString("UISearchBarTextField")!)
-        {
-            let textFieldFrame = searchBar.subviews[0].subviews[1].frame
-            let wrapperHeight = 2 * textFieldFrame.origin.y + textFieldFrame.height
-            if self.searchBarWrapperView.frame.height != wrapperHeight && wrapperHeight != 0 {
-                self.searchBarWrapperView.frame = mutate(self.searchBarWrapperView.frame) { (value: inout CGRect) in
-                    value.size.height = wrapperHeight
-                }
-                self.tableView.tableHeaderView = self.searchBarWrapperView
-            }
+        let targetWidth = max(tableView.bounds.width, view.bounds.width)
+        guard targetWidth > 0 else { return }
+        let fittedHeight = max(44.0, searchBar.sizeThatFits(CGSize(width: targetWidth, height: .greatestFiniteMagnitude)).height)
+        if abs(self.searchBarWrapperView.frame.height - fittedHeight) > 0.5 || abs(self.searchBarWrapperView.frame.width - targetWidth) > 0.5 {
+            self.searchBarWrapperView.frame = CGRect(x: 0.0, y: 0.0, width: targetWidth, height: fittedHeight)
+            self.tableView.tableHeaderView = self.searchBarWrapperView
         }
     }
 
@@ -361,6 +354,9 @@ extension TopicListViewController {
 
         tableView.reactive.isHidden <~ viewModel.isTableViewHidden
         refreshControl.reactive.isHidden <~ viewModel.isRefreshControlHidden
+        viewModel.isRefreshControlHidden.producer.startWithValues { [weak self] isHidden in
+            self?.refreshControl.isEnabled = !isHidden
+        }
 
         viewModel.refreshControlEndRefreshing.observeValues { [weak self] (_) in
             guard let strongSelf = self else { return }
@@ -540,7 +536,6 @@ extension TopicListViewController {
         if case let .forum(forum) = self.viewModel.model.value.target, forum.key == key {
             /// We already presenting this key, nothing to do.
         } else {
-            viewModel.reset()
             viewModel.tabBarTapped(key: key)
         }
     }
@@ -557,10 +552,15 @@ extension TopicListViewController {
     @objc func reloadAfterAuthOrVerification() {
         DispatchQueue.main.async { [weak self] in
             guard let self = self else { return }
-            if case let .error(target: .forum(key), message: _) = self.viewModel.model.value.state {
+            switch self.viewModel.model.value.state {
+            case let .error(target: .forum(key), message: _):
                 self.viewModel.tabBarTapped(key: key)
-            } else if case let .forum(forum) = self.viewModel.model.value.target, forum.topics.isEmpty {
-                self.viewModel.pullToRefreshTriggered()
+            case let .error(target: .search(term: term), message: _):
+                self.viewModel.searchButtonTapped(term: term)
+            default:
+                if case let .forum(forum) = self.viewModel.model.value.target, forum.topics.isEmpty {
+                    self.viewModel.pullToRefreshTriggered()
+                }
             }
         }
     }

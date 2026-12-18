@@ -65,7 +65,16 @@ public struct NoticeList: Codable {
         if let lossyArray = try? variablesContainer.decode([LossyNotice].self, forKey: .list) {
             self.list = lossyArray.compactMap { $0.value }
         } else if let lossyDict = try? variablesContainer.decode([String: LossyNotice].self, forKey: .list) {
-            self.list = lossyDict.values.compactMap { $0.value }
+            self.list = lossyDict
+                .sorted { lhs, rhs in
+                    if let li = Int(lhs.key), let ri = Int(rhs.key), li != ri {
+                        return li > ri
+                    }
+                    let ld = lhs.value.value?.dateline ?? .distantPast
+                    let rd = rhs.value.value?.dateline ?? .distantPast
+                    return ld > rd
+                }
+                .compactMap { $0.value.value }
         } else {
             self.list = []
         }

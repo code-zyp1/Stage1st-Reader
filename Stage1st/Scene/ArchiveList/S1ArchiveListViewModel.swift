@@ -197,15 +197,20 @@ extension S1ArchiveListViewModel {
 extension S1ArchiveListViewModel {
     func cellViewModel(at indexPath: IndexPath) -> TopicListCellViewModel {
         guard let unwrappedTopic = archivedTopic(at: indexPath) else {
-            S1FatalError("Expecting topic at \(indexPath) exist but get nil.")
+            S1LogWarn("[ArchiveList] Missing topic at \(indexPath)")
+            return TopicListCellViewModel(topic: S1Topic(topicID: 0), isPinningTop: false, attributedTitle: NSAttributedString(string: ""))
         }
 
         let attributedTitle: NSAttributedString
 
         let title = (unwrappedTopic.title ?? "").replacingOccurrences(of: "\n", with: "")
         let mutableAttributedTitle = NSMutableAttributedString(string: title, attributes: cellTitleAttributes.value)
-        let termRange = (title as NSString).range(of: searchingTerm.value, options: [.caseInsensitive, .widthInsensitive])
-        mutableAttributedTitle.addAttributes([.foregroundColor: AppEnvironment.current.colorManager.colorForKey("topiclist.cell.title.highlight")], range: termRange)
+        if !searchingTerm.value.isEmpty {
+            let termRange = (title as NSString).range(of: searchingTerm.value, options: [.caseInsensitive, .widthInsensitive])
+            if termRange.location != NSNotFound && termRange.length > 0 {
+                mutableAttributedTitle.addAttributes([.foregroundColor: AppEnvironment.current.colorManager.colorForKey("topiclist.cell.title.highlight")], range: termRange)
+            }
+        }
         attributedTitle = mutableAttributedTitle
 
         return TopicListCellViewModel(
@@ -217,7 +222,8 @@ extension S1ArchiveListViewModel {
 
     func contentViewModel(at indexPath: IndexPath) -> ContentViewModel {
         guard let unwrappedTopic = archivedTopic(at: indexPath) else {
-            S1FatalError("Expecting topic at \(indexPath) exist but get nil.")
+            S1LogWarn("[ArchiveList] Missing topic for contentViewModel at \(indexPath)")
+            return ContentViewModel(topic: S1Topic(topicID: 0))
         }
 
         return ContentViewModel(topic: unwrappedTopic)
@@ -227,9 +233,25 @@ extension S1ArchiveListViewModel {
 // MARK: YapDatabase
 
 extension S1ArchiveListViewModel {
+    static func buildFTSQuery(searchText: String, isFavoriteOnly: Bool) -> String {
+        let favoriteMark = isFavoriteOnly ? "FY" : "F*"
+        // Strip SQLite FTS4 special operators/punctuation so typing spaces, colons, hyphens, or quotes never breaks MATCH.
+        let cleaned = searchText
+            .replacingOccurrences(of: "[\"'*:^()+\\-]", with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let tokens = cleaned
+            .components(separatedBy: .whitespacesAndNewlines)
+            .filter { !$0.isEmpty }
+        guard !tokens.isEmpty else {
+            return "favorite:\(favoriteMark)"
+        }
+        let titleClause = tokens.map { "title:\($0)*" }.joined(separator: " ")
+        return "favorite:\(favoriteMark) \(titleClause)"
+    }
+
     func initializeMappings() {
         databaseConnection.read { transaction in
-            guard transaction.ext(Ext_FullTextSearch_Archive) != nil else {
+            guard transaction.ext(Ext_searchResultView_Archive) != nil else {
                 // The view isn't ready yet.
                 // We'll try again when we get a databaseConnectionDidUpdate notification.
                 return
@@ -273,8 +295,7 @@ extension S1ArchiveListViewModel {
     }
 
     private func _updateFilter(searchText: String, state: State) {
-        let favoriteMark = state == .favorite ? "FY" : "F*"
-        let query = "favorite:\(favoriteMark) title:\(searchText)*"
+        let query = Self.buildFTSQuery(searchText: searchText, isFavoriteOnly: state == .favorite)
         S1LogDebug("Update filter: \(query)")
 
         searchQueue.enqueueQuery(query)
@@ -290,8 +311,10 @@ extension S1ArchiveListViewModel {
 
     private func _handleDatabaseChanged(with notifications: [Notification]) {
         if viewMappings == nil {
-            assert(false, "initializeMappings is called in init method so we should not fall into this state.")
             initializeMappings()
+            if viewMappings != nil {
+                _updateFilter(searchText: searchingTerm.value, state: currentState.value)
+            }
         } else {
             updateMappings()
         }

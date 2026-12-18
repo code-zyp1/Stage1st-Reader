@@ -56,7 +56,13 @@ final class MahjongFaceInputView: UIView {
             .appendingPathComponent("Mahjong", isDirectory: true)
             .appendingPathComponent("index").appendingPathExtension("json")
 
-        embeddedCategories = try! JSONDecoder().decode([Category].self, from: Data(contentsOf: categoryIndexFileURL))
+        do {
+            let data = try Data(contentsOf: categoryIndexFileURL)
+            embeddedCategories = try JSONDecoder().decode([Category].self, from: data)
+        } catch {
+            S1LogError("[MahjongFace] Failed to load bundled emoji index: \(error)")
+            embeddedCategories = []
+        }
         let historyItems = AppEnvironment.current.cacheDatabaseManager.mahjongFaceHistory()
         let availableItems = embeddedCategories.flatMap { $0.content }
         let historyContent = historyItems

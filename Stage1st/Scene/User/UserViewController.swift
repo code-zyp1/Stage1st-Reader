@@ -66,10 +66,15 @@ final class UserViewController: UIViewController {
             .sink { [weak self] (user) in
                 guard let strongSelf = self else { return }
 
+                strongSelf.avatarView.image = UIImage(named: "noavatar")
                 if let avatarURL = user.avatarURL {
-                    strongSelf.avatarView.kf.setImage(with: avatarURL, placeholder: UIImage(named: "noavatar"))
-                } else {
-                    strongSelf.avatarView.image = UIImage(named: "noavatar")
+                    AppEnvironment.current.webKitImageDownloader.fetchImageData(for: avatarURL) { result in
+                        DispatchQueue.main.async {
+                            if case let .success(payload) = result, let img = UIImage(data: payload.data) {
+                                strongSelf.avatarView.image = img
+                            }
+                        }
+                    }
                 }
             }
             .store(in: &bag)
@@ -120,6 +125,7 @@ final class UserViewController: UIViewController {
         }
 
         blockButton.setContentHuggingPriority(UILayoutPriority(UILayoutPriority.defaultLow.rawValue + 1.0), for: .horizontal)
+        blockButton.setContentCompressionResistancePriority(.required, for: .horizontal)
         containerView.addSubview(blockButton)
         blockButton.snp.makeConstraints { make in
             make.leading.equalTo(usernameLabel.snp.trailing).offset(10.0)

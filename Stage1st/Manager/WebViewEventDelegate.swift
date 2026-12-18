@@ -220,12 +220,14 @@ extension ImagePresenter where Self: UIViewController, Self: JTSImageViewControl
                 return UIImage(data: data)
             }
 
+            let resolvedURL = WebKitImageDownloader.normalizedHTTPURL(from: imageURL) ?? imageURL
+
             func configureImageInfo(preloadedImage: UIImage?, completion: @escaping (JTSImageInfo) -> Void) {
                 let imageInfo = JTSImageInfo()
                 if let preloadedImage = preloadedImage {
                     imageInfo.image = preloadedImage
                 }
-                imageInfo.imageURL = imageURL
+                imageInfo.imageURL = resolvedURL
                 switch transitionSource {
                 case .offScreen:
                     completion(imageInfo)
@@ -259,15 +261,16 @@ extension ImagePresenter where Self: UIViewController, Self: JTSImageViewControl
             }
 
             let downloader = AppEnvironment.current.webKitImageDownloader
-            if let cached = downloader.cachedImageData(for: imageURL),
+            if let cached = downloader.cachedImageData(for: resolvedURL),
                let img = decodeUIImage(from: cached.data, mimeType: cached.mimeType) {
                 presentViewer(preloadedImage: img)
                 return
             }
 
-            let resolvedURL = WebKitImageDownloader.normalizedHTTPURL(from: imageURL) ?? imageURL
-            if NetworkSessionPolicy.isSameOriginForumURL(resolvedURL) {
-                downloader.fetchImageData(for: resolvedURL) { result in
+            Toast.shared.post(message: "正在加载原图…", duration: .forever)
+            downloader.fetchImageData(for: resolvedURL) { result in
+                DispatchQueue.main.async {
+                    Toast.shared.hide()
                     switch result {
                     case let .success(payload):
                         presentViewer(preloadedImage: decodeUIImage(from: payload.data, mimeType: payload.mimeType))
@@ -275,8 +278,6 @@ extension ImagePresenter where Self: UIViewController, Self: JTSImageViewControl
                         presentViewer(preloadedImage: nil)
                     }
                 }
-            } else {
-                presentViewer(preloadedImage: nil)
             }
         }
     }
@@ -287,7 +288,22 @@ extension ImagePresenter where Self: UIViewController, Self: JTSImageViewControl
         let cachedData: Data? = imageURL.flatMap { AppEnvironment.current.webKitImageDownloader.cachedImageData(for: $0)?.data }
         let fallbackImage: UIImage? = imageViewer.image
 
+        func normalizedPhotoData(from rawData: Data) -> Data {
+            // Photos rejects raw WebP bytes (RIFF....WEBP) with PHPhotosErrorDomain 3302; transcode to PNG while keeping GIF/JPEG/PNG/HEIC intact.
+            if rawData.count >= 12 {
+                let riff = String(data: rawData.prefix(4), encoding: .ascii)
+                let webp = String(data: rawData[8..<12], encoding: .ascii)
+                if riff == "RIFF" && webp == "WEBP",
+                   let decoded = UIImage(data: rawData),
+                   let png = decoded.pngData() {
+                    return png
+                }
+            }
+            return rawData
+        }
+
         func performSave(with data: Data) {
+            let safeData = normalizedPhotoData(from: data)
             let saveBlock: (PHAuthorizationStatus) -> Void = { status in
                 let allowed: Bool
                 if #available(iOS 14.0, *) {
@@ -303,7 +319,7 @@ extension ImagePresenter where Self: UIViewController, Self: JTSImageViewControl
                     return
                 }
                 PHPhotoLibrary.shared().performChanges({
-                    PHAssetCreationRequest.forAsset().addResource(with: .photo, data: data, options: nil)
+                    PHAssetCreationRequest.forAsset().addResource(with: .photo, data: safeData, options: nil)
                 }, completionHandler: { success, error in
                     DispatchQueue.main.async {
                         if success {

@@ -114,15 +114,13 @@
     
     // decide container's frame ( y position and height)
     CGRect frame = _containerView.frame;
-    frame.size.height = expectComposeViewHeight;
+    CGFloat minTop = MAX(20.0, self.view.safeAreaInsets.top + 8.0);
+    CGFloat availableHeight = height - _keyboardHeight - minTop - 8.0;
+    CGFloat clampedHeight = MAX(120.0, MIN((CGFloat)expectComposeViewHeight, availableHeight));
+    frame.size.height = clampedHeight;
 
-    NSInteger yPosition = (height - _keyboardHeight - expectComposeViewHeight) / 2;
-    if (yPosition < 20) {
-        frame.size.height = height - _keyboardHeight - 20 - 4;
-        frame.origin.y = 20;
-    } else {
-        frame.origin.y = yPosition;
-    }
+    CGFloat yPosition = minTop + (availableHeight - clampedHeight) / 2.0;
+    frame.origin.y = MAX(minTop, yPosition);
 
     if (width - offset * 2.0 < minimumComposeViewWidth) {
         offset = (width - minimumComposeViewWidth) / 2.0;
@@ -149,11 +147,7 @@
     
     [UIView animateWithDuration:0.4 delay:0.1 options:UIViewAnimationOptionCurveEaseInOut animations:^{
         self->_backgroundView.alpha = 0;
-    } completion:^(BOOL finished) {
-        if (completion) {
-            completion();
-        }
-    }];
+    } completion:nil];
 
     [super dismissViewControllerAnimated:flag completion:completion];
 }

@@ -361,19 +361,24 @@ public extension DiscuzClient {
     }
 
     static func extractDiscuzAjaxError(from body: String) -> String? {
-        if body.contains("succeedhandle_") || body.contains("post_reply_succeed") {
-            return nil
-        }
         if let regex = try? NSRegularExpression(pattern: #"errorhandle_\w*\('([^']+)'"#, options: []),
            let match = regex.firstMatch(in: body, options: [], range: NSRange(body.startIndex..., in: body)),
            let range = Range(match.range(at: 1), in: body) {
             return String(body[range])
         }
-        if body.contains("alert_error") || body.contains("messagetext") {
-            let summary = WAFDetector.plainTextSummary(from: body, maxLength: 120)
+        if body.contains("succeedhandle_") ||
+            body.contains("post_reply_succeed") ||
+            body.contains("post_edit_succeed") ||
+            body.contains("post_newthread_succeed") ||
+            body.contains("alert_right") {
+            return nil
+        }
+        if body.contains("alert_error") || body.contains("抱歉") || body.contains("messagetext") {
+            let summary = WAFDetector.plainTextSummary(from: body, maxLength: 140)
             if !summary.isEmpty {
                 return summary
             }
+            return "操作失败，请稍后重试"
         }
         return nil
     }
@@ -431,13 +436,6 @@ public extension DiscuzClient {
     }
 
     static func extractVoteAjaxError(from body: String) -> String? {
-        if body.contains("succeedhandle_") ||
-            body.contains("alert_right") ||
-            body.contains("投票已经提交") ||
-            body.contains("感谢您的参与") ||
-            body.contains("location.href") {
-            return nil
-        }
         if let regex = try? NSRegularExpression(pattern: #"errorhandle_\w*\('([^']+)'"#, options: []),
            let match = regex.firstMatch(in: body, options: [], range: NSRange(body.startIndex..., in: body)),
            let range = Range(match.range(at: 1), in: body) {
@@ -449,6 +447,13 @@ public extension DiscuzClient {
                 return summary
             }
             return "投票失败，请确认登录状态后重试"
+        }
+        if body.contains("succeedhandle_") ||
+            body.contains("alert_right") ||
+            body.contains("投票已经提交") ||
+            body.contains("感谢您的参与") ||
+            body.contains("location.href") {
+            return nil
         }
         return nil
     }
@@ -491,7 +496,7 @@ public extension DiscuzClient {
 
                 guard let encodedContent = rawContent else {
                     let messageBlock = firstCapture(#"<div[^>]*id=["']messagetext["'][^>]*>([\s\S]*?)</div>"#)
-                        ?? firstCapture(#"errorhandle_\('([^']+)'"#)
+                        ?? firstCapture(#"errorhandle_\w*\('([^']+)'"#)
                     let reason = messageBlock.map { WAFDetector.plainTextSummary(from: $0, maxLength: 140) }
                         ?? "无法获取编辑内容（可能没有编辑权限、未登录或已超过编辑时限）"
                     S1LogWarn("[EditPost] Missing textarea for pid=\(floorID): \(reason)")
@@ -596,8 +601,10 @@ public extension DiscuzClient {
                 "mod": "post",
                 "action": "edit",
                 "editsubmit": "yes",
-                "inajax": "yes",
-                "wysiwyg": 1,
+                "infloat": "yes",
+                "handlekey": "editpost",
+                "inajax": 1,
+                "wysiwyg": 0,
                 "delete": 0
             ]
         )
@@ -639,17 +646,30 @@ public extension DiscuzClient {
             switch result {
             case let .success(response):
                 let body = response.bodyText
-                if body.contains("succeedhandle_") || body.contains("post_edit_succeed") {
-                    S1LogInfo("[EditPost] Successfully edited pid=\(info.floorID)")
-                    completion(.success(()))
-                    return
-                }
-                if let regex = try? NSRegularExpression(pattern: #"errorhandle_\('([^']+)'"#, options: []),
+                if let regex = try? NSRegularExpression(pattern: #"errorhandle_\w*\('([^']+)'"#, options: []),
                    let match = regex.firstMatch(in: body, options: [], range: NSRange(body.startIndex..., in: body)),
                    let range = Range(match.range(at: 1), in: body) {
                     let msg = String(body[range])
                     S1LogWarn("[EditPost] Server rejected edit: \(msg)")
                     completion(.failure(DiscuzError.serverError(message: msg)))
+                    return
+                }
+                if body.contains("succeedhandle_") ||
+                    body.contains("post_edit_succeed") ||
+                    body.contains("alert_right") {
+                    S1LogInfo("[EditPost] Successfully edited pid=\(info.floorID)")
+                    completion(.success(()))
+                    return
+                }
+                if body.contains("alert_error") || body.contains("抱歉") || response.statusCode >= 400 {
+                    let summary = WAFDetector.plainTextSummary(from: body, maxLength: 140)
+                    S1LogWarn("[EditPost] Server error edit response (\(response.statusCode)): \(summary)")
+                    completion(.failure(DiscuzError.serverError(message: summary.isEmpty ? "编辑失败，请稍后重试" : summary)))
+                    return
+                }
+                if body.contains("location.href") || body.contains("id=\"postlist\"") {
+                    S1LogInfo("[EditPost] Edit redirected/succeeded pid=\(info.floorID)")
+                    completion(.success(()))
                     return
                 }
                 let summary = WAFDetector.plainTextSummary(from: body, maxLength: 140)

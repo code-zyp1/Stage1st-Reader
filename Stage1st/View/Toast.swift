@@ -29,9 +29,10 @@ class Toast: UIWindow {
     var currentHidingToken = ""
 
     override init(frame: CGRect) {
-        var statusBarFrame = UIApplication.shared.statusBarFrame
-        statusBarFrame.size.height = statusBarFrame.height + 44.0
-        super.init(frame: statusBarFrame)
+        super.init(frame: CGRect(x: 0, y: 0, width: UIScreen.main.bounds.width, height: 88.0))
+
+        isUserInteractionEnabled = false
+        backgroundColor = .clear
 
         addSubview(backgroundView)
         backgroundView.snp.makeConstraints { (make) in
@@ -39,11 +40,15 @@ class Toast: UIWindow {
         }
 
         textLabel.textAlignment = .center
+        textLabel.numberOfLines = 2
+        textLabel.font = UIFont.systemFont(ofSize: 14.0, weight: .medium)
         textLabel.textColor = AppEnvironment.current.colorManager.colorForKey("reply.text")
         backgroundView.contentView.addSubview(textLabel)
         textLabel.snp.makeConstraints { (make) in
-            make.leading.trailing.bottom.equalTo(backgroundView.contentView)
-            make.height.equalTo(44.0)
+            make.leading.equalTo(backgroundView.contentView).offset(16.0)
+            make.trailing.equalTo(backgroundView.contentView).offset(-16.0)
+            make.bottom.equalTo(backgroundView.contentView).offset(-4.0)
+            make.height.greaterThanOrEqualTo(36.0)
         }
 
         decorationLine.backgroundColor = AppEnvironment.current.colorManager.colorForKey("reply.text")
@@ -54,26 +59,53 @@ class Toast: UIWindow {
         }
 
         windowLevel = UIWindow.Level.statusBar - 1.0
-
-        NotificationCenter.default.addObserver(self,
-                                               selector: #selector(didReceiveStatusBarFrameWillChangeNotification(_:)),
-                                               name: UIApplication.willChangeStatusBarFrameNotification,
-                                               object: nil)
     }
 
     required init?(coder aDecoder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
     }
 
-    func post(message: String, duration: Duration = .forever, animated: Bool = true) {
-        if #available(iOS 13.0, *), windowScene == nil {
-            windowScene = UIApplication.shared.connectedScenes
-                .compactMap { $0 as? UIWindowScene }
-                .first { $0.activationState == .foregroundActive }
+    private func updateBannerFrame() {
+        var topInset: CGFloat = 44.0
+        var width: CGFloat = UIScreen.main.bounds.width
+        if #available(iOS 13.0, *) {
+            let activeScene = windowScene
+                ?? UIApplication.shared.connectedScenes
+                    .compactMap { $0 as? UIWindowScene }
+                    .first { $0.activationState == .foregroundActive }
                 ?? UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+            if let scene = activeScene {
+                if windowScene == nil {
+                    windowScene = scene
+                }
+                width = scene.coordinateSpace.bounds.width
+                if let appWindow = scene.windows.first(where: { !($0 is Toast) && $0.isKeyWindow })
+                    ?? scene.windows.first(where: { !($0 is Toast) }) {
+                    topInset = max(appWindow.safeAreaInsets.top, 20.0)
+                }
+            }
+        }
+        let targetFrame = CGRect(x: 0.0, y: 0.0, width: width, height: topInset + 44.0)
+        if self.frame != targetFrame {
+            self.frame = targetFrame
+        }
+    }
+
+    func post(message: String, duration: Duration = .forever, animated: Bool = true) {
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { [weak self] in
+                self?.post(message: message, duration: duration, animated: animated)
+            }
+            return
         }
 
-        self.overrideUserInterfaceStyle = AppEnvironment.current.colorManager.resolvedUserInterfaceStyle.value
+        updateBannerFrame()
+        isUserInteractionEnabled = false
+
+        let colorManager = AppEnvironment.current.colorManager
+        self.overrideUserInterfaceStyle = colorManager.resolvedUserInterfaceStyle.value
+        self.textLabel.textColor = colorManager.colorForKey("reply.text")
+        self.decorationLine.backgroundColor = colorManager.colorForKey("reply.text")
         self.textLabel.text = message
 
         switch state {
@@ -119,8 +151,14 @@ class Toast: UIWindow {
     }
 
     func hide(animated: Bool = true) {
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { [weak self] in
+                self?.hide(animated: animated)
+            }
+            return
+        }
+
         guard state == .presenting || state == .appearing else {
-            S1LogWarn("Ignoring message hud hide operation with state: \(state)")
             return
         }
 
@@ -128,10 +166,10 @@ class Toast: UIWindow {
 
         if animated {
             self.state = .hiding
-            UIView.animate(withDuration: 0.3, delay: 0.0, usingSpringWithDamping: 1.0, initialSpringVelocity: 1.0, options: [], animations: {
+            UIView.animate(withDuration: 0.25, delay: 0.0, options: [.beginFromCurrentState], animations: {
                 self.alpha = 0.0
-            }, completion: { [weak self] (_) in
-                guard let strongSelf = self else { return }
+            }, completion: { [weak self] finished in
+                guard let strongSelf = self, finished, strongSelf.state == .hiding else { return }
                 strongSelf.state = .hidden
                 strongSelf.isHidden = true
             })
@@ -148,22 +186,6 @@ class Toast: UIWindow {
 
         public init(floatLiteral value: Double) {
             self = .second(value)
-        }
-    }
-
-    @objc func didReceiveStatusBarFrameWillChangeNotification(_ notification: Notification?) {
-        guard let newFrame = notification?.userInfo?[UIApplication.statusBarFrameUserInfoKey] as? CGRect else {
-            return
-        }
-
-        let finalFrame = mutate(newFrame) { (value: inout CGRect) in
-            value.size.height += 44.0
-        }
-
-        UIView.animate(withDuration: 0.3) {
-            self.frame = finalFrame
-            self.setNeedsLayout()
-            self.layoutIfNeeded()
         }
     }
 }

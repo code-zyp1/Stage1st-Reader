@@ -47,6 +47,9 @@ final class EditPostViewController: UIViewController {
 
     deinit {
         NotificationCenter.default.removeObserver(self)
+        if replyAccessoryView.isUploadingImage {
+            Toast.shared.hide(animated: false)
+        }
     }
 
     override func viewDidLoad() {
@@ -89,8 +92,8 @@ final class EditPostViewController: UIViewController {
         subjectField.snp.makeConstraints { make in
             make.leading.equalToSuperview().offset(16)
             make.trailing.equalToSuperview().offset(-16)
-            make.top.equalToSuperview().offset(10)
-            make.bottom.equalToSuperview().offset(-10)
+            make.top.equalToSuperview().offset(10).priority(.high)
+            make.bottom.equalToSuperview().offset(-10).priority(.high)
         }
         subjectSeparator.snp.makeConstraints { make in
             make.leading.equalToSuperview().offset(16)
@@ -155,7 +158,7 @@ final class EditPostViewController: UIViewController {
         }
     }
 
-    private func applyTheme() {
+    @objc private func applyTheme() {
         let colorManager = AppEnvironment.current.colorManager
         let isDark = colorManager.isDarkTheme()
 
@@ -163,6 +166,7 @@ final class EditPostViewController: UIViewController {
         let textColor = colorManager.colorForKey("reply.text")
         let tintColor = colorManager.colorForKey("reply.tint")
 
+        overrideUserInterfaceStyle = isDark ? .dark : .light
         view.backgroundColor = bgColor
         subjectContainer.backgroundColor = bgColor
         subjectField.textColor = textColor
@@ -185,13 +189,27 @@ final class EditPostViewController: UIViewController {
         mahjongFaceInputView.collectionView.reloadData()
         mahjongFaceInputView.decorationView.backgroundColor = colorManager.colorForKey("tabbar.button.background.normal")
 
-        navigationController?.navigationBar.barStyle = isDark ? .black : .default
-        navigationController?.navigationBar.barTintColor = colorManager.colorForKey("appearance.navigationbar.bartint")
-        navigationController?.navigationBar.tintColor = colorManager.colorForKey("appearance.navigationbar.tint")
-        navigationController?.navigationBar.titleTextAttributes = [
-            .foregroundColor: colorManager.colorForKey("appearance.navigationbar.title"),
+        let navBarTint = colorManager.colorForKey("appearance.navigationbar.bartint")
+        let navTint = colorManager.colorForKey("appearance.navigationbar.tint")
+        let navTitleColor = colorManager.colorForKey("appearance.navigationbar.title")
+        let titleAttrs: [NSAttributedString.Key: Any] = [
+            .foregroundColor: navTitleColor,
             .font: UIFont.boldSystemFont(ofSize: 17.0)
         ]
+
+        if let navBar = navigationController?.navigationBar {
+            navBar.barStyle = isDark ? .black : .default
+            navBar.barTintColor = navBarTint
+            navBar.tintColor = navTint
+            navBar.titleTextAttributes = titleAttrs
+            let appearance = UINavigationBarAppearance()
+            appearance.configureWithOpaqueBackground()
+            appearance.backgroundColor = navBarTint
+            appearance.titleTextAttributes = titleAttrs
+            navBar.standardAppearance = appearance
+            navBar.scrollEdgeAppearance = appearance
+            navBar.compactAppearance = appearance
+        }
     }
 }
 
@@ -203,6 +221,12 @@ private extension EditPostViewController {
             self,
             selector: #selector(handleKeyboardFrameChange(_:)),
             name: UIResponder.keyboardWillChangeFrameNotification,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(applyTheme),
+            name: .APPaletteDidChange,
             object: nil
         )
     }
@@ -268,12 +292,15 @@ private extension EditPostViewController {
     }
 
     @objc func cancelTapped() {
+        if replyAccessoryView.isUploadingImage {
+            Toast.shared.hide()
+        }
         view.endEditing(true)
         dismiss(animated: true, completion: nil)
     }
 
     @objc func saveTapped() {
-        guard !isSubmitting, let info = editInfo else { return }
+        guard !isSubmitting, !replyAccessoryView.isUploadingImage, let info = editInfo else { return }
         let editedContent = textView.text ?? ""
         if editedContent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             Toast.shared.post(message: "正文内容不能为空", duration: .second(1.8))
@@ -366,8 +393,11 @@ extension EditPostViewController: ReplyAccessoryViewDelegate, MahjongFaceInputVi
     }
 
     func accessoryView(_ accessoryView: ReplyAccessoryView, didTappedMarkSpoilerButton button: UIButton) {
-        let selectedRange = textView.selectedRange
         let fullText = textView.text as NSString? ?? ""
+        let rawRange = textView.selectedRange
+        let safeLocation = min(max(0, rawRange.location), fullText.length)
+        let safeLength = min(max(0, rawRange.length), fullText.length - safeLocation)
+        let selectedRange = NSRange(location: safeLocation, length: safeLength)
         let selectedText = selectedRange.length > 0 ? fullText.substring(with: selectedRange) : ""
         let replacement = "[color=LemonChiffon]\(selectedText)[/color]"
         insertTextAtCursor(replacement)
@@ -381,6 +411,7 @@ extension EditPostViewController: ReplyAccessoryViewDelegate, MahjongFaceInputVi
         guard !replyAccessoryView.isUploadingImage else { return }
         if textView.inputView != nil {
             textView.inputView = nil
+            replyAccessoryView.resetFaceButton()
             textView.reloadInputViews()
         }
 
@@ -456,6 +487,7 @@ extension EditPostViewController: UIImagePickerControllerDelegate, UINavigationC
         let topicID = editInfo?.topicID ?? topic.topicID.intValue
 
         replyAccessoryView.isUploadingImage = true
+        saveBarButtonItem.isEnabled = false
         Toast.shared.post(message: "正在准备上传…", duration: .forever)
 
         let proceed: (ReplyUploadContext) -> Void = { [weak self] context in
@@ -484,6 +516,7 @@ extension EditPostViewController: UIImagePickerControllerDelegate, UINavigationC
                     case let .failure(error):
                         S1LogWarn("[EditUpload] Failed to fetch upload context: \(error)")
                         self.replyAccessoryView.isUploadingImage = false
+                        self.saveBarButtonItem.isEnabled = (self.editInfo != nil)
                         Toast.shared.post(message: error.localizedDescription, duration: .second(2.8))
                     }
                 }
@@ -503,6 +536,7 @@ extension EditPostViewController: UIImagePickerControllerDelegate, UINavigationC
     ) {
         guard index < images.count else {
             replyAccessoryView.isUploadingImage = false
+            saveBarButtonItem.isEnabled = (editInfo != nil)
             textView.becomeFirstResponder()
             if uploadedCount > 0 {
                 let generator = UINotificationFeedbackGenerator()

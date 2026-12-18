@@ -83,13 +83,12 @@ private class UserInfoInputView: UIView {
             make.top.equalTo(self.passwordField.snp.bottom).offset(12.0)
         }
 
-        answerField.borderStyle = .line
+        styleField(answerField)
         answerField.autocorrectionType = .no
         answerField.autocapitalizationType = .none
         // Note: The ability of input chinese characters is necessary. Detail: http://stackoverflow.com/questions/9944769/why-cant-i-use-securetextentry-with-a-utf-8-keyboard
         //        answerField.isSecureTextEntry = true
         answerField.returnKeyType = .go
-        answerField.backgroundColor = UIColor.white
         addSubview(answerField)
 
         answerField.snp.makeConstraints { make in
@@ -330,7 +329,8 @@ final class LoginViewController: UIViewController, CardWithBlurredBackground {
         }
 
         seccodeInputView.seccodeField.delegate = self
-        seccodeInputView.seccodeField.backgroundColor = UIColor.white
+        seccodeInputView.seccodeField.backgroundColor = UIColor.secondarySystemBackground
+        seccodeInputView.seccodeField.textColor = UIColor.label
         seccodeInputView.seccodeSubmitButton.setTitle("提交", for: .normal)
         seccodeInputView.seccodeSubmitButton.backgroundColor = AppEnvironment.current.colorManager.colorForKey("login.button")
         seccodeInputView.seccodeSubmitButton.addTarget(self, action: #selector(LoginViewController.logInWithSeccode(_:)), for: .touchUpInside)
@@ -479,8 +479,9 @@ extension LoginViewController {
             return
         }
 
-        let keyboardHeightInView = view.bounds.maxY - endFrame.minY
-        S1LogDebug("[LoginVC] keytboard height: \(keyboardHeightInView)")
+        let convertedFrame = view.convert(endFrame, from: nil)
+        let keyboardHeightInView = max(0.0, view.bounds.maxY - convertedFrame.minY)
+        S1LogDebug("[LoginVC] keyboard height: \(keyboardHeightInView)")
         visibleLayoutGuide.snp.updateConstraints { make in
             make.bottom.equalTo(self.view).offset(-keyboardHeightInView)
         }
@@ -558,7 +559,7 @@ extension LoginViewController {
                     strongSelf.present(alertController, animated: true, completion: nil)
                 case let .failure(error):
                     strongSelf.userInfoInputView.loginButton.isEnabled = true
-                    strongSelf.alert(title: NSLocalizedString("SettingsViewController.LogIn", comment: ""), message: "\(error)")
+                    strongSelf.alert(title: NSLocalizedString("SettingsViewController.LogIn", comment: ""), message: error.localizedDescription)
                 }
             }
         }, hasSeccodeBlock: { [weak self] sechash in

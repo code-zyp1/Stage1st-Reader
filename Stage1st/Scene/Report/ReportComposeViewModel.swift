@@ -37,8 +37,6 @@ final class ReportComposeViewModel {
             return
         }
 
-        AppEnvironment.current.dataCenter.blockUser(with: floor.author.id)
-
         isSubmitting.value = true
 
         AppEnvironment.current.apiService.report(
@@ -51,6 +49,9 @@ final class ReportComposeViewModel {
             guard let strongSelf = self else { return }
             DispatchQueue.main.async {
                 strongSelf.isSubmitting.value = false
+                if error == nil {
+                    AppEnvironment.current.dataCenter.blockUser(with: strongSelf.floor.author.id)
+                }
                 completion(error)
             }
         }

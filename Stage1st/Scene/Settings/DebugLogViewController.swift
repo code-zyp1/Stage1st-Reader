@@ -75,9 +75,9 @@ final class AppLogArchive: DDAbstractLogger {
         lock.unlock()
     }
 
-    func exportLatestLogFileURL() -> URL? {
+    func exportLatestLogFileURL(content overrideContent: String? = nil) -> URL? {
         let exportURL = Self.logsDirectoryURL.appendingPathComponent("stage1st-export.log")
-        let content = snapshotEntries().joined(separator: "\n")
+        let content = overrideContent ?? snapshotEntries().joined(separator: "\n")
         guard !content.isEmpty else { return nil }
         try? FileManager.default.createDirectory(at: Self.logsDirectoryURL, withIntermediateDirectories: true, attributes: nil)
         try? content.write(to: exportURL, atomically: true, encoding: .utf8)
@@ -248,14 +248,15 @@ final class DebugLogViewController: UIViewController {
 
     @objc private func shareTapped() {
         let (text, _) = filteredText()
-        var items: [Any] = []
-        if let fileURL = AppLogArchive.shared.exportLatestLogFileURL() {
-            items.append(fileURL)
-        } else if !text.isEmpty {
-            items.append(text)
-        } else {
+        guard !text.isEmpty else {
             Toast.shared.post(message: "当前没有可导出的日志", duration: .second(1.5))
             return
+        }
+        var items: [Any] = []
+        if let fileURL = AppLogArchive.shared.exportLatestLogFileURL(content: text) {
+            items.append(fileURL)
+        } else {
+            items.append(text)
         }
         let activity = UIActivityViewController(activityItems: items, applicationActivities: nil)
         if let popover = activity.popoverPresentationController {

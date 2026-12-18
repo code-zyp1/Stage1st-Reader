@@ -50,14 +50,13 @@ class UserViewModel {
     }
 
     func toggleBlockStatus() {
-        let isBlocked = dataCenter.userIDIsBlocked(ID: user.value.id)
-        if isBlocked {
+        let currentlyBlocked = dataCenter.userIDIsBlocked(ID: user.value.id)
+        if currentlyBlocked {
             dataCenter.unblockUser(with: user.value.id)
+            isBlocked.send(false)
         } else {
             dataCenter.blockUser(with: user.value.id)
+            isBlocked.send(true)
         }
-
-        // FIXME: Remove this workaround which trigger isBlocked recalculation.
-        user.send(user.value)
     }
 }

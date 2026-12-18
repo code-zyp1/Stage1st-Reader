@@ -132,16 +132,18 @@ final class WAFChallengeCoordinator {
     private static func topMostViewController() -> UIViewController? {
         let keyWindow: UIWindow?
         if #available(iOS 13.0, *) {
-            keyWindow = UIApplication.shared.connectedScenes
+            let windows = UIApplication.shared.connectedScenes
                 .compactMap { $0 as? UIWindowScene }
                 .flatMap { $0.windows }
-                .first { $0.isKeyWindow } ?? UIApplication.shared.windows.first
+                .filter { !($0 is Toast) && !$0.isHidden }
+            keyWindow = windows.first { $0.isKeyWindow } ?? windows.first
         } else {
             keyWindow = UIApplication.shared.keyWindow
         }
 
         var top = keyWindow?.rootViewController
-        while let presented = top?.presentedViewController {
+        while let presented = top?.presentedViewController,
+              !presented.isBeingDismissed {
             top = presented
         }
         return top
@@ -182,6 +184,13 @@ final class WAFChallengeViewController: UIViewController {
     deinit {
         statusCheckWorkItem?.cancel()
         progressObservation?.invalidate()
+        if !didFinishCallback {
+            didFinishCallback = true
+            let callback = onComplete
+            DispatchQueue.main.async {
+                callback(false)
+            }
+        }
     }
 
     override func viewDidLoad() {
@@ -332,7 +341,8 @@ final class WAFChallengeViewController: UIViewController {
         case .webLogin:
             let base = AppEnvironment.current.serverAddress.main
             let url = URL(string: base + "/member.php?mod=logging&action=login&mobile=2")
-                ?? URL(string: base + "/forum.php")!
+                ?? URL(string: base + "/forum.php")
+                ?? NetworkSessionPolicy.wafVerifyURL()
             S1LogInfo("[WAF] Loading web login URL: \(url.absoluteString)")
             webView.load(URLRequest(url: url))
         }
@@ -370,7 +380,9 @@ final class WAFChallengeViewController: UIViewController {
             case .wafVerification:
                 url = NetworkSessionPolicy.wafVerifyURL()
             case .webLogin:
-                url = URL(string: base + "/member.php?mod=logging&action=login&mobile=2") ?? URL(string: base + "/forum.php")!
+                url = URL(string: base + "/member.php?mod=logging&action=login&mobile=2")
+                    ?? URL(string: base + "/forum.php")
+                    ?? NetworkSessionPolicy.wafVerifyURL()
             }
             self.webView.load(URLRequest(url: url))
         }
@@ -388,15 +400,19 @@ final class WAFChallengeViewController: UIViewController {
             shouldRefreshUser = false
         }
 
-        if syncCookies {
-            CookieSyncManager.shared.syncWebKitToSharedStorage()
-        }
-
-        let afterDismiss: () -> Void = { [weak self] in
-            guard let self = self else { return }
-            self.onComplete(passed)
+        let completeHandler = self.onComplete
+        let finalize: () -> Void = {
+            completeHandler(passed)
             if shouldRefreshUser {
                 Self.refreshUsernameAfterWebLogin()
+            }
+        }
+
+        let afterDismiss: () -> Void = {
+            if syncCookies {
+                CookieSyncManager.shared.syncWebKitToSharedStorage(completion: finalize)
+            } else {
+                finalize()
             }
         }
 
@@ -404,8 +420,10 @@ final class WAFChallengeViewController: UIViewController {
             let controllerToDismiss = self.navigationController ?? self
             if controllerToDismiss.presentingViewController != nil {
                 controllerToDismiss.dismiss(animated: true, completion: afterDismiss)
-            } else {
+            } else if self.presentingViewController != nil {
                 self.dismiss(animated: true, completion: afterDismiss)
+            } else {
+                afterDismiss()
             }
         } else {
             afterDismiss()

@@ -106,7 +106,8 @@ final class ReportComposeViewController: UIViewController {
 // MARK: - YYKeyboardObserver
 extension ReportComposeViewController: YYKeyboardObserver {
     func keyboardChanged(with transition: YYKeyboardTransition) {
-        let offset = transition.toFrame.minY - view.frame.maxY
+        let converted = view.convert(transition.toFrame, from: nil)
+        let offset = min(0.0, converted.minY - view.bounds.maxY)
 
         textViewBottomConstraint?.update(offset: offset)
 
@@ -124,9 +125,8 @@ extension ReportComposeViewController {
         viewModel.submit { [weak self] error in
             guard let strongSelf = self else { return }
             if let error = error {
-                // FIXME: Alert Error
                 S1LogError("Report Submit Error: \(error)")
-                Toast.shared.post(message: "举报发送失败", duration: .second(2.5))
+                Toast.shared.post(message: "举报发送失败：\(error.localizedDescription)", duration: .second(3.0))
             } else {
                 Toast.shared.post(message: "举报发送成功", duration: .second(2.5))
                 strongSelf.dismiss(animated: true, completion: nil)
