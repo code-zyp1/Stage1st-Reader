@@ -278,7 +278,7 @@
 		86EA335D22A3BEF200FDB05D /* PanNavigationController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PanNavigationController.swift; sourceTree = "<group>"; };
 		86EBF1EE1CE6F19D00641A2D /* WebTemplate.bundle */ = {isa = PBXFileReference; lastKnownFileType = "wrapper.plug-in"; path = WebTemplate.bundle; sourceTree = "<group>"; };
 		86EFEE5621CDFE4700A8A8BB /* MultipartFormEncoding.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MultipartFormEncoding.swift; sourceTree = "<group>"; };
-		86F1CA7222E47F370041F80D /* URLDetectTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = URLDetectTests.swift; path = "../../../../../../System/Volumes/Data/Users/ainopara/Documents/Projects/Stage1st-Reader/Stage1stTests/URLDetectTests.swift"; sourceTree = "<group>"; };
+		86F1CA7222E47F370041F80D /* URLDetectTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = URLDetectTests.swift; sourceTree = "<group>"; };
 		86F312E71C4F45880026D6BB /* libxml2.tbd */ = {isa = PBXFileReference; lastKnownFileType = "sourcecode.text-based-dylib-definition"; name = libxml2.tbd; path = usr/lib/libxml2.tbd; sourceTree = SDKROOT; };
 		86F9E2FB21648D490087A1A4 /* EventTracker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EventTracker.swift; sourceTree = "<group>"; };
 		86FEACE51CDF5F5B00ECD694 /* DiscuzClient.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = DiscuzClient.swift; sourceTree = "<group>"; };
