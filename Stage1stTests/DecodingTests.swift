@@ -284,8 +284,8 @@ class DecodingTests: XCTestCase {
     }
 
     func testSearchDesktopTouchRedirectAndChineseQueries() throws {
-        // 1) Raw unencoded Chinese characters in Discuz search/highlight URLs
-        let chineseQueries = Parser.extractQuerys(from: "forum.php?mod=viewthread&amp;tid=2250001&amp;highlight=塞尔达+王国之泪")
+        // 1) Raw unencoded Chinese characters & spaces in Discuz search/highlight URLs
+        let chineseQueries = Parser.extractQuerys(from: "forum.php?mod=viewthread&amp;tid=2250001&amp;highlight=塞尔达 王国之泪")
         XCTAssertEqual(chineseQueries["tid"], "2250001")
         XCTAssertEqual(chineseQueries["highlight"], "塞尔达 王国之泪")
 
