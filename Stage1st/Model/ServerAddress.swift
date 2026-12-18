@@ -102,14 +102,14 @@ class ServerAddress: NSObject, NSCoding {
 
     init?(record: CKRecord) {
         guard let rawMainURL = record["mainURL"] as? String,
-              let mainURL = ServerAddress.normalizedBaseURL(from: rawMainURL) else {
+              let mainURL = ServerAddress.normalizedBaseURL(rawMainURL) else {
             S1LogError("No valid mainURL in \(record)")
             return nil
         }
 
         self.main = mainURL
-        self.page = (record["pageURL"] as? String).flatMap { ServerAddress.normalizedBaseURL(from: $0) } ?? mainURL
-        self.api = (record["apiURL"] as? String).flatMap { ServerAddress.normalizedBaseURL(from: $0) } ?? mainURL
+        self.page = (record["pageURL"] as? String).flatMap { ServerAddress.normalizedBaseURL($0) } ?? mainURL
+        self.api = (record["apiURL"] as? String).flatMap { ServerAddress.normalizedBaseURL($0) } ?? mainURL
         self.used = record["usedURLs"] as? [String] ?? [String]()
         self.lastUpdateDate = record.modificationDate ?? Date.distantPast
     }
@@ -117,7 +117,7 @@ class ServerAddress: NSObject, NSCoding {
     required init?(coder aDecoder: NSCoder) {
         guard
             let rawMainURL = aDecoder.decodeObject(forKey: Constants.mainURLKey) as? String,
-            let mainURL = ServerAddress.normalizedBaseURL(from: rawMainURL),
+            let mainURL = ServerAddress.normalizedBaseURL(rawMainURL),
             let rawPageURL = aDecoder.decodeObject(forKey: Constants.pageURLKey) as? String,
             let rawApiURL = aDecoder.decodeObject(forKey: Constants.apiURLKey) as? String,
             let usedURLs = aDecoder.decodeObject(forKey: Constants.usedURLsKey) as? [String],
@@ -127,8 +127,8 @@ class ServerAddress: NSObject, NSCoding {
         }
 
         main = mainURL
-        page = ServerAddress.normalizedBaseURL(from: rawPageURL) ?? mainURL
-        api = ServerAddress.normalizedBaseURL(from: rawApiURL) ?? mainURL
+        page = ServerAddress.normalizedBaseURL(rawPageURL) ?? mainURL
+        api = ServerAddress.normalizedBaseURL(rawApiURL) ?? mainURL
         used = usedURLs
         self.lastUpdateDate = lastUpdateDate
     }
