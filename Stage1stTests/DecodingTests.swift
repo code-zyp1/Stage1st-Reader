@@ -54,8 +54,8 @@ class DecodingTests: XCTestCase {
         let decoded = try JSONDecoder().decode(RawFloorList.self, from: data)
         XCTAssertNil(decoded.variables?.thread)
         XCTAssertTrue(decoded.variables?.postList?.isEmpty ?? true)
-        XCTAssertEqual(decoded.message?.messageval, "thread_nonexistence")
-        XCTAssertFalse((decoded.message?.messagestr ?? "").isEmpty)
+        XCTAssertEqual(decoded.message?.key, "thread_nonexistence")
+        XCTAssertFalse((decoded.message?.description ?? "").isEmpty)
     }
 
     func testWAFDetectorDistinguishesRealChallengesFromForumContent() {
@@ -140,7 +140,7 @@ class DecodingTests: XCTestCase {
         let emptyVarsTopicJSON = #"{"Variables":[],"Message":{"messageval":"to_login","messagestr":"请先登录"}}"#.data(using: .utf8)!
         let topicList = try JSONDecoder().decode(RawTopicList.self, from: emptyVarsTopicJSON)
         XCTAssertNil(topicList.variables)
-        XCTAssertEqual(topicList.message?.messageval, "to_login")
+        XCTAssertEqual(topicList.message?.key, "to_login")
 
         let sparseNoticeJSON = """
         {
@@ -157,7 +157,7 @@ class DecodingTests: XCTestCase {
         }
         """.data(using: .utf8)!
         let noticeList = try JSONDecoder().decode(NoticeList.self, from: sparseNoticeJSON)
-        XCTAssertEqual(noticeList.variables?.list.map { $0.id }, ["100", "200"])
+        XCTAssertEqual(noticeList.list.map { $0.note }, ["note2", "note1"])
     }
 
     func testDiscuzUploadContextAndAttachmentExtraction() throws {

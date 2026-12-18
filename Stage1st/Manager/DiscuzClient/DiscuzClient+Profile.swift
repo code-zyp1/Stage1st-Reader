@@ -38,7 +38,7 @@ public extension DiscuzClient {
 
                     init(from decoder: Decoder) throws {
                         let container = try decoder.container(keyedBy: CodingKeys.self)
-                        self.uid = container.s1FlexIntOptional(.uid)
+                        self.uid = container.s1FlexStringOptional(.uid).flatMap(Int.init)
                         self.username = container.s1FlexStringOptional(.username)
                     }
                 }
@@ -55,7 +55,7 @@ public extension DiscuzClient {
                 init(from decoder: Decoder) throws {
                     let container = try decoder.container(keyedBy: CodingKeys.self)
                     self.space = try? container.decode(Space.self, forKey: .space)
-                    self.memberUid = container.s1FlexIntOptional(.memberUid)
+                    self.memberUid = container.s1FlexStringOptional(.memberUid).flatMap(Int.init)
                     self.memberUsername = container.s1FlexStringOptional(.memberUsername)
                 }
             }
