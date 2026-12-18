@@ -89,7 +89,9 @@ jobs:
             -scheme Stage1st \
             -destination "$SIM_DEST" \
             -only-testing:Stage1stTests \
-            CODE_SIGNING_ALLOWED=NO
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGN_ENTITLEMENTS="" \
+            SWIFT_ACTIVE_COMPILATION_CONDITIONS='$(inherited) SIDELOAD_BUILD'
 
       - name: Build unsigned Release .app
         run: |
