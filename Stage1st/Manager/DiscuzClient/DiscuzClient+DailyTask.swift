@@ -24,7 +24,7 @@ public extension DiscuzClient {
 
     func dailyTask(formhash: String) -> Future<String, Error> {
         return Future { promise in
-            let urlString = self.generateURLString(
+            let urlString = generateURLString(
                 self.baseURL() + "/study_daily_attendance-daily_attendance.html",
                 parameters: [
                     "inajax": 1,
