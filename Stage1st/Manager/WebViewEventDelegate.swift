@@ -9,6 +9,7 @@
 import WebKit
 import JTSImageViewController
 import CocoaLumberjack
+import Photos
 
 class GeneralScriptMessageHandler: NSObject, WKScriptMessageHandler {
     weak var delegate: WebViewEventDelegate?
@@ -277,6 +278,76 @@ extension ImagePresenter where Self: UIViewController, Self: JTSImageViewControl
             } else {
                 presentViewer(preloadedImage: nil)
             }
+        }
+    }
+
+    func saveViewerImageToPhotoLibrary(_ imageViewer: JTSImageViewController) {
+        let imageURL: URL? = imageViewer.imageInfo.imageURL
+        let directData: Data? = imageViewer.imageData
+        let cachedData: Data? = imageURL.flatMap { AppEnvironment.current.webKitImageDownloader.cachedImageData(for: $0)?.data }
+        let fallbackImage: UIImage? = imageViewer.image
+
+        func performSave(with data: Data) {
+            let saveBlock: (PHAuthorizationStatus) -> Void = { status in
+                let allowed: Bool
+                if #available(iOS 14.0, *) {
+                    allowed = (status == .authorized || status == .limited)
+                } else {
+                    allowed = (status == .authorized)
+                }
+                guard allowed else {
+                    S1LogWarn("[ImageSave] Photo library permission denied: \(status.rawValue)")
+                    DispatchQueue.main.async {
+                        Toast.shared.post(message: "请在系统设置中开启相册写入权限", duration: .second(2.5))
+                    }
+                    return
+                }
+                PHPhotoLibrary.shared().performChanges({
+                    PHAssetCreationRequest.forAsset().addResource(with: .photo, data: data, options: nil)
+                }, completionHandler: { success, error in
+                    DispatchQueue.main.async {
+                        if success {
+                            Toast.shared.post(message: "已保存到相册", duration: .second(1.8))
+                        } else {
+                            let reason = error?.localizedDescription ?? "未知错误"
+                            S1LogError("[ImageSave] Failed to save image: \(reason)")
+                            Toast.shared.post(message: "保存失败：\(reason)", duration: .second(2.4))
+                        }
+                    }
+                })
+            }
+
+            if #available(iOS 14.0, *) {
+                PHPhotoLibrary.requestAuthorization(for: .addOnly, handler: saveBlock)
+            } else {
+                PHPhotoLibrary.requestAuthorization(saveBlock)
+            }
+        }
+
+        if let data = directData ?? cachedData {
+            performSave(with: data)
+            return
+        }
+
+        if let image = fallbackImage, let data = image.jpegData(compressionQuality: 0.95) ?? image.pngData() {
+            performSave(with: data)
+            return
+        }
+
+        if let url = imageURL {
+            Toast.shared.post(message: "正在获取原图…", duration: .forever)
+            AppEnvironment.current.webKitImageDownloader.fetchImageData(for: url) { result in
+                switch result {
+                case let .success(payload):
+                    performSave(with: payload.data)
+                case let .failure(error):
+                    DispatchQueue.main.async {
+                        Toast.shared.post(message: "保存失败：\(error.localizedDescription)", duration: .second(2.4))
+                    }
+                }
+            }
+        } else {
+            Toast.shared.post(message: "无法获取图片数据", duration: .second(2.0))
         }
     }
 }

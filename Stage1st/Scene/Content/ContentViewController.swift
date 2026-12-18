@@ -1080,32 +1080,16 @@ extension ContentViewController: JTSImageViewControllerInteractionsDelegate {
     func imageViewerDidLongPress(_ imageViewer: JTSImageViewController!, at rect: CGRect) {
         let imageActionSheet = UIAlertController(title: nil, message: nil, preferredStyle: .actionSheet)
 
-        imageActionSheet.addAction(UIAlertAction(title: NSLocalizedString("ImageViewController.ActionSheet.Save", comment: "Save"), style: .default, handler: { _ in
-            DispatchQueue.global(qos: .background).async {
-                PHPhotoLibrary.requestAuthorization { status in
-                    guard case .authorized = status else {
-                        S1LogError("No auth to access photo library")
-                        return
-                    }
-
-                    guard let imageData = imageViewer.imageData else {
-                        S1LogError("Image data is nil")
-                        return
-                    }
-
-                    PHPhotoLibrary.shared().performChanges({
-                        PHAssetCreationRequest.forAsset().addResource(with: .photo, data: imageData, options: nil)
-                    }, completionHandler: { _, error in
-                        if let error = error {
-                            S1LogError("\(error)")
-                        }
-                    })
-                }
-            }
+        imageActionSheet.addAction(UIAlertAction(title: NSLocalizedString("ImageViewController.ActionSheet.Save", comment: "Save"), style: .default, handler: { [weak self] _ in
+            guard let self = self, let viewer = imageViewer else { return }
+            self.saveViewerImageToPhotoLibrary(viewer)
         }))
 
         imageActionSheet.addAction(UIAlertAction(title: NSLocalizedString("ImageViewController.ActionSheet.CopyURL", comment: "Copy URL"), style: .default, handler: { _ in
-            UIPasteboard.general.string = imageViewer.imageInfo.imageURL.absoluteString
+            if let urlString = imageViewer?.imageInfo.imageURL?.absoluteString {
+                UIPasteboard.general.string = urlString
+                Toast.shared.post(message: "已复制图片链接", duration: .second(1.5))
+            }
         }))
 
         imageActionSheet.addAction(UIAlertAction(title: NSLocalizedString("ContentViewController.ActionSheet.Cancel", comment: "Cancel"), style: .cancel, handler: nil))

@@ -84,31 +84,45 @@ extension TopicComposeViewController {
 
     @objc
     func submitAction() {
+        let subject = (textField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let message = (textView.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !subject.isEmpty else {
+            hud.show(message: "请输入标题")
+            hud.hide(delay: 1.5)
+            return
+        }
+        guard !message.isEmpty else {
+            hud.show(message: "请输入正文内容")
+            hud.hide(delay: 1.5)
+            return
+        }
+        guard let formhash = AppEnvironment.current.dataCenter.formhash.value, !formhash.isEmpty else {
+            hud.show(message: "缺少校验码（formhash），请先登录并刷新版块")
+            hud.hide(delay: 2.0)
+            return
+        }
+
+        hud.showLoadingIndicator()
         AppEnvironment.current.apiService.newTopic(
             forumID: self.forumID,
             typeID: 0,
-            formhash: AppEnvironment.current.dataCenter.formhash.value!,
-            subject: textField.text ?? "",
-            message: textView.text,
+            formhash: formhash,
+            subject: subject,
+            message: textView.text ?? "",
             saveAsDraft: false,
             noticeUser: true
         ) { [weak self] (result) in
             guard let strongSelf = self else { return }
-
-            let processedResult = result.tryMap { (rawHTMLString) -> String in
-                let document = try HTMLDocument(string: rawHTMLString)
-                guard let result = document.xpath("//div[@id = 'messagetext']").first?.stringValue else {
-                    throw "No message text found"
+            DispatchQueue.main.async {
+                switch result {
+                case .success:
+                    strongSelf.hud.hide(delay: 0.0)
+                    Toast.shared.post(message: "发帖成功", duration: .second(2.0))
+                    strongSelf.dismiss(animated: true, completion: nil)
+                case .failure(let error):
+                    strongSelf.hud.show(message: error.localizedDescription)
+                    strongSelf.hud.hide(delay: 2.2)
                 }
-                return result
-            }
-
-            switch processedResult {
-            case .success(let string):
-                strongSelf.dismiss(animated: true, completion: nil)
-            case .failure(let error):
-                strongSelf.hud.show(message: error.localizedDescription)
-                strongSelf.hud.hide(delay: 2.0)
             }
         }
     }

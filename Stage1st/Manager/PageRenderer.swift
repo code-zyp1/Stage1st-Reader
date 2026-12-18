@@ -128,44 +128,44 @@ extension PageRenderer {
     private func floorData(with floor: Floor, topicAuthorID: UInt?, isFirstInPage: Bool) -> [String: Any?] {
         func processContent(content: String?) -> String {
             func process(HTMLString: String, with floorID: Int) -> String {
-                func processImages(xmlDocument: DDXMLDocument) -> DDXMLDocument {
-                    func resolveImageURLString(_ raw: String) -> String {
-                        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).aibo_stringByUnescapingFromHTML()
-                        let baseMain = AppEnvironment.current.serverAddress.main
-                        if trimmed.hasPrefix("file://") || trimmed.hasPrefix("data:") {
-                            return trimmed
-                        }
-                        if trimmed.hasPrefix("//") {
-                            return NetworkSessionPolicy.rewriteDeadStaticURL("https:" + trimmed)
-                        }
-                        if trimmed.lowercased().hasPrefix("http://") || trimmed.lowercased().hasPrefix("https://") {
-                            return NetworkSessionPolicy.rewriteDeadStaticURL(trimmed)
-                        }
-                        if trimmed.hasPrefix("/") {
-                            if let baseURL = URL(string: baseMain), let scheme = baseURL.scheme, let host = baseURL.host {
-                                return "\(scheme)://\(host)\(trimmed)"
-                            }
-                            return baseMain + trimmed
-                        }
-                        return baseMain + "/" + trimmed
+                func resolveImageURLString(_ raw: String) -> String {
+                    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).aibo_stringByUnescapingFromHTML()
+                    let baseMain = AppEnvironment.current.serverAddress.main
+                    if trimmed.hasPrefix("file://") || trimmed.hasPrefix("data:") {
+                        return trimmed
                     }
+                    if trimmed.hasPrefix("//") {
+                        return NetworkSessionPolicy.rewriteDeadStaticURL("https:" + trimmed)
+                    }
+                    if trimmed.lowercased().hasPrefix("http://") || trimmed.lowercased().hasPrefix("https://") {
+                        return NetworkSessionPolicy.rewriteDeadStaticURL(trimmed)
+                    }
+                    if trimmed.hasPrefix("/") {
+                        if let baseURL = URL(string: baseMain), let scheme = baseURL.scheme, let host = baseURL.host {
+                            return "\(scheme)://\(host)\(trimmed)"
+                        }
+                        return baseMain + trimmed
+                    }
+                    return baseMain + "/" + trimmed
+                }
 
-                    func localMahjongFacePath(for resolvedURLString: String) -> String? {
-                        guard let range = resolvedURLString.range(of: "/image/smiley/", options: .caseInsensitive) else {
-                            return nil
-                        }
-                        var relativePath = String(resolvedURLString[range.upperBound...])
-                        if let qIdx = relativePath.firstIndex(where: { $0 == "?" || $0 == "#" }) {
-                            relativePath = String(relativePath[..<qIdx])
-                        }
-                        guard !relativePath.isEmpty else { return nil }
-                        let localURL = Bundle.main.bundleURL.appendingPathComponent("Mahjong").appendingPathComponent(relativePath)
-                        if FileManager.default.fileExists(atPath: localURL.path) {
-                            return localURL.path
-                        }
+                func localMahjongFacePath(for resolvedURLString: String) -> String? {
+                    guard let range = resolvedURLString.range(of: "/image/smiley/", options: .caseInsensitive) else {
                         return nil
                     }
+                    var relativePath = String(resolvedURLString[range.upperBound...])
+                    if let qIdx = relativePath.firstIndex(where: { $0 == "?" || $0 == "#" }) {
+                        relativePath = String(relativePath[..<qIdx])
+                    }
+                    guard !relativePath.isEmpty else { return nil }
+                    let localURL = Bundle.main.bundleURL.appendingPathComponent("Mahjong").appendingPathComponent(relativePath)
+                    if FileManager.default.fileExists(atPath: localURL.path) {
+                        return localURL.path
+                    }
+                    return nil
+                }
 
+                func processImages(xmlDocument: DDXMLDocument) -> DDXMLDocument {
                     guard let images = (try? xmlDocument.nodes(forXPath: "//img")) as? [DDXMLElement] else {
                         return xmlDocument
                     }
@@ -283,12 +283,76 @@ extension PageRenderer {
                     return xmlDocument
                 }
 
+                func fallbackRewriteImages(in rawHTML: String) -> String {
+                    guard let imgRegex = try? NSRegularExpression(pattern: #"<img\b[^>]*>"#, options: [.caseInsensitive]) else {
+                        return rawHTML
+                    }
+                    let nsHTML = rawHTML as NSString
+                    let matches = imgRegex.matches(in: rawHTML, options: [], range: NSRange(location: 0, length: nsHTML.length))
+                    guard !matches.isEmpty else { return rawHTML }
+
+                    func extractAttr(_ name: String, from tag: String) -> String? {
+                        let pattern = #"\b"# + name + #"\s*=\s*(?:"([^"]*)"|'([^']*)')"#
+                        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]),
+                              let match = regex.firstMatch(in: tag, options: [], range: NSRange(tag.startIndex..., in: tag)) else {
+                            return nil
+                        }
+                        for g in 1...2 where match.range(at: g).location != NSNotFound {
+                            if let r = Range(match.range(at: g), in: tag) {
+                                return String(tag[r])
+                            }
+                        }
+                        return nil
+                    }
+
+                    let mutable = NSMutableString(string: rawHTML)
+                    var fallbackIndex = matches.count
+                    for match in matches.reversed() {
+                        let tag = nsHTML.substring(with: match.range)
+                        let fileAttr = extractAttr("file", from: tag)
+                        let srcAttr = extractAttr("src", from: tag)
+                        let rawCandidate = (fileAttr?.isEmpty == false ? fileAttr : srcAttr)
+                        guard let candidate = rawCandidate, !candidate.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                            fallbackIndex -= 1
+                            continue
+                        }
+                        let resolvedSrc = resolveImageURLString(candidate)
+                        let replacement: String
+                        if let localPath = localMahjongFacePath(for: resolvedSrc) {
+                            replacement = "<img src=\"\(localPath)\" />"
+                        } else {
+                            let isSmiley = resolvedSrc.lowercased().contains("/image/smiley/")
+                            let shouldLoad = isSmiley || AppEnvironment.current.settings.displayImage.value == true || AppEnvironment.current.reachability.isReachableViaWiFi()
+                            let displaySrc: String
+                            if shouldLoad {
+                                displaySrc = resolvedSrc
+                                    .s1_replace(pattern: "^https", with: "images")
+                                    .s1_replace(pattern: "^http", with: "image")
+                            } else {
+                                displaySrc = templateBundle().path(forResource: "Placeholder", ofType: "png", inDirectory: "image") ?? resolvedSrc
+                            }
+                            if isSmiley {
+                                replacement = "<img src=\"\(displaySrc)\" />"
+                            } else {
+                                let imgID = "\(floorID)-img\(fallbackIndex)"
+                                let escapedSrc = resolvedSrc
+                                    .replacingOccurrences(of: "\\", with: "\\\\")
+                                    .replacingOccurrences(of: "'", with: "\\'")
+                                replacement = "<a href=\"javascript:void(0);\" onclick=\"window.webkit.messageHandlers.stage1st.postMessage({'type': 'image', 'src': '\(escapedSrc)', 'id': '\(imgID)'})\"><img id=\"\(imgID)\" src=\"\(displaySrc)\" /></a>"
+                            }
+                        }
+                        mutable.replaceCharacters(in: match.range, with: replacement)
+                        fallbackIndex -= 1
+                    }
+                    return mutable as String
+                }
+
                 guard
                     let data = HTMLString.data(using: .utf8),
                     let xmlDocument = try? DDXMLDocument(data: data, options: 0)
                 else {
-                    S1LogWarn("[PageRenderer] failed to parse floor \(floorID)")
-                    return HTMLString
+                    S1LogWarn("[PageRenderer] XML parse failed for floor \(floorID); using fallback image rewriter")
+                    return fallbackRewriteImages(in: HTMLString)
                 }
 
                 let processes = [

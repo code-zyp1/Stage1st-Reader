@@ -594,13 +594,10 @@ private extension DataCenter {
                             strongSelf.lastDailyTaskFinishDate[currentUsername] = Date()
                             strongSelf.dailyTaskSucceed.send(.success(message))
                         case .failure(let error):
-                            S1LogWarn("\(error)")
-                            switch error {
-                            case .responseValidationFailed(reason: .customValidationFailed(let error)):
+                            S1LogWarn("[DailyTask] Failed: \(error)")
+                            if case DiscuzClient.DailyTaskError.serverMessage = error {
                                 strongSelf.lastDailyTaskFinishDate[currentUsername] = Date()
                                 strongSelf.dailyTaskSucceed.send(.failure(error))
-                            default:
-                                break
                             }
                         }
                 }

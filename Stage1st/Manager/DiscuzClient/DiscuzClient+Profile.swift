@@ -95,43 +95,51 @@ public extension DiscuzClient {
     func threadList(
         for userID: Int,
         page: Int,
-        completion: @escaping (AFDataResponse<Data>) -> Void
-    ) -> DataRequest {
+        completion: @escaping (Result<Data, Error>) -> Void
+    ) -> CancellableRequest {
 
-        let parameters: Parameters = [
-            "mod": "space",
-            "uid": userID,
-            "do": "thread",
-            "view": "me",
-            "from": "space",
-            "type": "thread",
-            "page": page,
-            "order": "dateline"
-        ]
+        let urlString = generateURLString(
+            baseURL() + "/home.php",
+            parameters: [
+                "mod": "space",
+                "uid": userID,
+                "do": "thread",
+                "view": "me",
+                "from": "space",
+                "type": "thread",
+                "page": page,
+                "order": "dateline"
+            ]
+        )
 
-        return validatedRequest(baseURL() + "/home.php", parameters: parameters)
-            .responseData(completionHandler: completion)
+        return WebKitBridgeTransport.shared.fetchText(urlString: urlString) { result in
+            completion(result.map { $0.data })
+        }
     }
 
     @discardableResult
     func replyList(
         for userID: Int,
         page: Int,
-        completion: @escaping (AFDataResponse<Data>) -> Void
-    ) -> DataRequest {
+        completion: @escaping (Result<Data, Error>) -> Void
+    ) -> CancellableRequest {
 
-        let parameters: Parameters = [
-            "mod": "space",
-            "uid": userID,
-            "do": "thread",
-            "view": "me",
-            "from": "space",
-            "type": "reply",
-            "page": page,
-            "order": "dateline"
-        ]
+        let urlString = generateURLString(
+            baseURL() + "/home.php",
+            parameters: [
+                "mod": "space",
+                "uid": userID,
+                "do": "thread",
+                "view": "me",
+                "from": "space",
+                "type": "reply",
+                "page": page,
+                "order": "dateline"
+            ]
+        )
 
-        return validatedRequest(baseURL() + "/home.php", parameters: parameters)
-            .responseData(completionHandler: completion)
+        return WebKitBridgeTransport.shared.fetchText(urlString: urlString) { result in
+            completion(result.map { $0.data })
+        }
     }
 }

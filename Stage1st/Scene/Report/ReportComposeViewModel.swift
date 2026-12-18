@@ -28,7 +28,12 @@ final class ReportComposeViewModel {
 
     func submit(_ completion: @escaping (Error?) -> Void) {
         S1LogDebug("submit")
-        guard let forumID = topic.fID, let formhash = topic.formhash else {
+        guard let forumID = topic.fID else {
+            completion(DiscuzError.serverError(message: "缺少版块信息，无法提交举报"))
+            return
+        }
+        guard let formhash = topic.formhash ?? AppEnvironment.current.dataCenter.formhash.value, !formhash.isEmpty else {
+            completion(DiscuzError.serverError(message: "缺少校验码（formhash），请先登录或刷新帖子"))
             return
         }
 
@@ -44,8 +49,10 @@ final class ReportComposeViewModel {
             formhash: formhash
         ) { [weak self] error in
             guard let strongSelf = self else { return }
-            strongSelf.isSubmitting.value = false
-            completion(error)
+            DispatchQueue.main.async {
+                strongSelf.isSubmitting.value = false
+                completion(error)
+            }
         }
     }
 }

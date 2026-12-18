@@ -18,7 +18,7 @@ public extension DiscuzClient {
         reason: String,
         formhash: String,
         completion: @escaping (Error?) -> Void
-    ) -> Request {
+    ) -> CancellableRequest {
 
         let URLParameters: Parameters = [
             "mod": "report",
@@ -27,7 +27,7 @@ public extension DiscuzClient {
 
         let URLString = generateURLString(baseURL() + "/misc.php", parameters: URLParameters)
 
-        let bodyParameters: Parameters = [
+        let bodyParameters: [String: String] = [
             "report_select": "其他",
             "message": reason,
             "referer": baseURL() + "/forum.php?mod=viewthread&tid=\(topicID)",
@@ -36,25 +36,28 @@ public extension DiscuzClient {
             "rid": floorID,
             "fid": forumID,
             "url": "",
-            "inajax": 1,
+            "inajax": "1",
             "handlekey": "miscreport1",
             "formhash": formhash,
         ]
 
-        return validatedRequest(URLString, method: .post, parameters: bodyParameters)
-            .responseData { response in
-                completion(response.result.error)
+        return WebKitBridgeTransport.shared.fetchText(
+            urlString: URLString,
+            method: "POST",
+            formParameters: bodyParameters
+        ) { result in
+            switch result {
+            case let .success(response):
+                if let errMsg = DiscuzClient.extractDiscuzAjaxError(from: response.bodyText) {
+                    S1LogWarn("[Report] Server rejected report pid=\(floorID): \(errMsg)")
+                    completion(DiscuzError.serverError(message: errMsg))
+                    return
+                }
+                S1LogInfo("[Report] Reported pid=\(floorID) in tid=\(topicID)")
+                completion(nil)
+            case let .failure(error):
+                completion(error)
             }
-    }
-}
-
-private extension Result {
-    var error: Failure? {
-        switch self {
-        case .success:
-            return nil
-        case .failure(let error):
-            return error
         }
     }
 }

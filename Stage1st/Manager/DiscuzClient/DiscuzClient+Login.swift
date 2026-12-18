@@ -132,16 +132,19 @@ public extension DiscuzClient {
     }
 
     @discardableResult
-    func getSeccodeImage(sechash: String, completion: @escaping (Result<UIImage, Error>) -> Void) -> Request {
-        let parameters: Parameters = [
-            "module": "seccode",
-            "version": 1,
-            "sechash": sechash
-        ]
-        return validatedRequest(baseURL() + "/api/mobile/index.php", parameters: parameters).responseData { response in
-            switch response.result {
-            case let .success(imageData):
-                guard let image = UIImage(data: imageData) else {
+    func getSeccodeImage(sechash: String, completion: @escaping (Result<UIImage, Error>) -> Void) -> CancellableRequest {
+        let urlString = generateURLString(
+            baseURL() + "/api/mobile/index.php",
+            parameters: [
+                "module": "seccode",
+                "version": 1,
+                "sechash": sechash
+            ]
+        )
+        return WebKitBridgeTransport.shared.fetchBinary(urlString: urlString) { result in
+            switch result {
+            case let .success(response):
+                guard let image = UIImage(data: response.data) else {
                     completion(.failure(DiscuzError.loginFetchSeccodeImageFailed))
                     return
                 }
