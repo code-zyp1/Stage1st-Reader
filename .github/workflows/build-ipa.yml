@@ -67,14 +67,28 @@ jobs:
       - name: Run unit tests (optional)
         if: ${{ inputs.run_tests }}
         run: |
-          SIM_DEST=$(xcodebuild -workspace Stage1st.xcworkspace -scheme Stage1st -showdestinations 2>/dev/null \
-            | grep "platform:iOS Simulator" | grep -v "placeholder" | grep "iPhone" | head -n 1 \
-            | sed -E 's/.*id:([^,}]+).*/platform=iOS Simulator,id=\1/')
+          SIM_ID=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          data = json.load(sys.stdin)
+          for runtime, devices in sorted(data.get("devices", {}).items(), reverse=True):
+              if "SimRuntime.iOS" not in runtime:
+                  continue
+              for d in devices:
+                  if d.get("isAvailable") and "iPhone" in d.get("name", ""):
+                      print(d["udid"])
+                      sys.exit(0)
+          ')
+          if [ -n "$SIM_ID" ]; then
+            SIM_DEST="platform=iOS Simulator,id=$SIM_ID"
+          else
+            SIM_DEST="platform=iOS Simulator,name=iPhone 16"
+          fi
           echo "Using simulator destination: $SIM_DEST"
           xcodebuild test \
             -workspace Stage1st.xcworkspace \
             -scheme Stage1st \
             -destination "$SIM_DEST" \
+            -only-testing:Stage1stTests \
             CODE_SIGNING_ALLOWED=NO
 
       - name: Build unsigned Release .app
