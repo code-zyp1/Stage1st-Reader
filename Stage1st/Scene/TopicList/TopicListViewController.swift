@@ -25,8 +25,7 @@ final class TopicListViewController: UIViewController {
     let searchBarWrapperView = UIView(frame: .zero)
     let footerView = MessageFooterView()
     let refreshHUD = Hud(frame: .zero)
-    let composeButton = UIButton()
-    
+
     private var bag = Set<AnyCancellable>()
 
     private var observations = [NSKeyValueObservation]()
@@ -38,12 +37,21 @@ final class TopicListViewController: UIViewController {
 
         // Navigation Bar
         naviItem.title = "Stage1st"
-        naviItem.leftBarButtonItem = UIBarButtonItem(
+        let settingsItem = UIBarButtonItem(
             image: UIImage(systemName: "gear"),
             style: .plain,
             target: self,
             action: #selector(settings)
         )
+        settingsItem.accessibilityLabel = "设置"
+        let composeItem = UIBarButtonItem(
+            image: UIImage(systemName: "square.and.pencil"),
+            style: .plain,
+            target: self,
+            action: #selector(composeNewTopic)
+        )
+        composeItem.accessibilityLabel = "发布新主题"
+        naviItem.leftBarButtonItems = [settingsItem, composeItem]
 
         AppEnvironment.current.dataCenter.noticeCount
             .combineLatest(AppEnvironment.current.settings.showFilledBellIcon)
@@ -108,13 +116,6 @@ final class TopicListViewController: UIViewController {
             make.leading.trailing.top.equalTo(searchBarWrapperView)
         }
         tableView.tableHeaderView = searchBarWrapperView
-
-        composeButton.setTitle("发帖", for: .normal)
-        composeButton.layer.cornerRadius = 25.0
-        composeButton.clipsToBounds = true
-        composeButton.setTitleColor(AppEnvironment.current.colorManager.colorForKey("topiclist.compose.title"), for: .normal)
-        composeButton.backgroundColor = AppEnvironment.current.colorManager.colorForKey("topiclist.compose.background")
-        composeButton.isHidden = true
 
         tableView.register(
             TopicListCell.self,
@@ -214,12 +215,6 @@ extension TopicListViewController {
             make.center.equalTo(view)
             make.width.lessThanOrEqualTo(view.snp.width).offset(-10.0)
             make.height.lessThanOrEqualTo(view.snp.height).offset(-10.0)
-        }
-
-        view.addSubview(composeButton)
-        composeButton.snp.makeConstraints { (make) in
-            make.right.bottom.equalTo(view).inset(10.0)
-            make.width.height.equalTo(50.0)
         }
 
         viewModel.traitCollection.value = self.traitCollection
@@ -392,13 +387,6 @@ extension TopicListViewController {
         }
 
         observations.append(refreshControlRefreshingToken)
-
-        composeButton.reactive.controlEvents(.touchUpInside).signal.observeValues { [weak self] (button) in
-            guard let strongSelf = self else { return }
-            guard case let .forum(forum) = strongSelf.viewModel.model.value.target else { return }
-            let composeViewController = TopicComposeViewController(forumID: forum.key)
-            strongSelf.present(UINavigationController(rootViewController: composeViewController), animated: true, completion: nil)
-        }
     }
 }
 
@@ -478,6 +466,26 @@ extension TopicListViewController {
         feedback.impactOccurred()
         let settingsVC = ModernSettingsViewController()
         let nav = UINavigationController(rootViewController: settingsVC)
+        nav.modalPresentationStyle = .pageSheet
+        self.present(nav, animated: true, completion: nil)
+    }
+
+    @objc func composeNewTopic(_ sender: Any) {
+        let feedback = UIImpactFeedbackGenerator(style: .light)
+        feedback.impactOccurred()
+        let currentForumID: Int?
+        if case let .forum(forum) = viewModel.model.value.target {
+            currentForumID = forum.key
+        } else {
+            currentForumID = nil
+        }
+        let composeVC = TopicComposeViewController(initialForumID: currentForumID) { [weak self] postedForumID in
+            guard let self = self else { return }
+            if case let .forum(forum) = self.viewModel.model.value.target, forum.key == postedForumID {
+                self.viewModel.pullToRefreshTriggered()
+            }
+        }
+        let nav = UINavigationController(rootViewController: composeVC)
         nav.modalPresentationStyle = .pageSheet
         self.present(nav, animated: true, completion: nil)
     }

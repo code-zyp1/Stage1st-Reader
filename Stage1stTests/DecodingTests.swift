@@ -381,4 +381,67 @@ class DecodingTests: XCTestCase {
             "dead1234"
         )
     }
+
+    func testNewTopicContextExtraction() throws {
+        // 1) Forum with required thread types + upload context
+        let forumHTML = """
+        <html><body>
+          <form id="postform" method="post" action="forum.php?mod=post&action=newthread&fid=157">
+            <input type="hidden" name="formhash" value="aa11bb22" />
+            <input type="hidden" name="uid" value="55667" />
+            <input type="hidden" name="hash" value="0123456789abcdef0123456789abcdef" />
+            <select name="typeid" id="typeid">
+              <option value="0">选择主题分类</option>
+              <option value="12">欢乐</option>
+              <option value="15">讨论</option>
+              <option value="19">求助</option>
+            </select>
+            <input type="text" name="subject" />
+            <textarea name="message"></textarea>
+            <script>if (theform.typeid.value == 0) { showDialog('请选择主题对应的分类'); }</script>
+            <span>单张图片需小于 2 MB</span>
+          </form>
+        </body></html>
+        """
+        let ctx = try DiscuzClient.extractNewTopicContext(from: forumHTML, forumID: 157).get()
+        XCTAssertEqual(ctx.forumID, 157)
+        XCTAssertEqual(ctx.formhash, "aa11bb22")
+        XCTAssertTrue(ctx.requiresTypeID)
+        XCTAssertEqual(ctx.threadTypes, [
+            ForumThreadType(id: 12, name: "欢乐"),
+            ForumThreadType(id: 15, name: "讨论"),
+            ForumThreadType(id: 19, name: "求助"),
+        ])
+        XCTAssertEqual(ctx.uploadContext?.uid, "55667")
+        XCTAssertEqual(ctx.uploadContext?.sizeLimitBytes, 2 * 1024 * 1024)
+
+        // 2) Forum without thread types
+        let simpleHTML = """
+        <html><body>
+          <form id="postform">
+            <input type="hidden" name="formhash" value="cc33dd44" />
+            <input type="text" name="subject" />
+            <textarea name="message"></textarea>
+          </form>
+        </body></html>
+        """
+        let simpleCtx = try DiscuzClient.extractNewTopicContext(from: simpleHTML, forumID: 4).get()
+        XCTAssertEqual(simpleCtx.formhash, "cc33dd44")
+        XCTAssertTrue(simpleCtx.threadTypes.isEmpty)
+        XCTAssertFalse(simpleCtx.requiresTypeID)
+
+        // 3) No post permission / not logged in
+        let deniedHTML = #"<html><body><div id="messagetext" class="alert_error"><p>抱歉，您尚未登录，没有权限在该版块发帖</p></div></body></html>"#
+        switch DiscuzClient.extractNewTopicContext(from: deniedHTML, forumID: 157) {
+        case .success:
+            XCTFail("Expected permission error")
+        case let .failure(err):
+            XCTAssertTrue(err.localizedDescription.contains("没有权限"))
+        }
+
+        // 4) Smoke-test TopicComposeViewController view & Auto Layout hierarchy on Simulator
+        let composeVC = TopicComposeViewController(initialForumID: 157)
+        composeVC.loadViewIfNeeded()
+        XCTAssertTrue(composeVC.title?.contains("发帖") == true)
+    }
 }
