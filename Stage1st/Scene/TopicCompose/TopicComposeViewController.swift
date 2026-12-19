@@ -38,9 +38,9 @@ final class TopicComposeViewController: UIViewController {
     private let statusRetryButton = UIButton(type: .system)
     private var statusBannerHeightConstraint: Constraint?
 
-    private let subjectField = UITextField()
+    let subjectField = UITextField()
     private let subjectSeparator = UIView()
-    private let textView = UITextView()
+    let textView = UITextView()
     private let placeholderLabel = UILabel()
 
     private let replyAccessoryView = ReplyAccessoryView()

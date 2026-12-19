@@ -24,7 +24,7 @@ struct TopicComposeView: UIViewControllerRepresentable {
 
     func updateUIViewController(_ uiViewController: UINavigationController, context: UIViewControllerRepresentableContext<TopicComposeView>) {
         let composeViewController = uiViewController.viewControllers.first! as! TopicComposeViewController
-        composeViewController.textField.text = title
+        composeViewController.subjectField.text = title
         composeViewController.textView.text = content
     }
 
