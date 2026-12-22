@@ -194,6 +194,8 @@ final class DebugLogViewController: UIViewController {
                     || $0.localizedCaseInsensitiveContains("Network")
                     || $0.localizedCaseInsensitiveContains("Upload")
                     || $0.localizedCaseInsensitiveContains("Search")
+                    || $0.localizedCaseInsensitiveContains("FindPost")
+                    || $0.localizedCaseInsensitiveContains("QuoteFloor")
             }
         case 2:
             matched = all.filter {

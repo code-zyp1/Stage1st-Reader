@@ -197,6 +197,7 @@ extension ServerAddress {
             }
             let fileName = url.lastPathComponent
             let isDiscuzRelativeLink = fileName == "forum.php"
+                || fileName == "redirect.php"
                 || fileName == "home.php"
                 || fileName == "misc.php"
                 || (fileName.hasPrefix("thread-") && fileName.hasSuffix(".html"))

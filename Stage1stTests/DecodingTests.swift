@@ -444,4 +444,61 @@ class DecodingTests: XCTestCase {
         composeVC.loadViewIfNeeded()
         XCTAssertTrue(composeVC.title?.contains("发帖") == true)
     }
+
+    func testQuoteFloorBinarySearchAndRedirectResolution() async throws {
+        // Simulate a 40-page thread (30 posts/page = 1200 posts, PIDs spaced by 10 starting at 10000).
+        // Delete PID 14550 (page 16) to verify deleted-floor early exit.
+        let totalPages = 40
+        let ppp = 30
+        let deletedPID = 14550
+        var fetchedPages: [Int] = []
+
+        func makePage(_ page: Int) -> (floors: [Floor], totalReplies: Int?) {
+            fetchedPages.append(page)
+            guard page >= 1 && page <= totalPages else { return ([], 1200) }
+            let startIdx = (page - 1) * ppp
+            var floors = [Floor]()
+            for i in 0..<ppp {
+                let pid = 10000 + (startIdx + i) * 10
+                if pid == deletedPID { continue }
+                floors.append(Floor(id: pid, author: User(id: 1, name: "u")))
+            }
+            return (floors, 1200)
+        }
+
+        // Case 1: Stale replyCount (highPage=1) dynamically expands via totalReplies and finds floor on page 28
+        fetchedPages.removeAll()
+        let targetPID = 10000 + (27 * ppp + 12) * 10 // page 28
+        let found1 = await QuoteFloorViewModel.binarySearchFloor(
+            targetFloorID: targetPID,
+            lowPage: 1,
+            highPage: 1,
+            postPerPage: ppp,
+            maxSteps: 10,
+            fetchPage: { page in makePage(page) }
+        )
+        XCTAssertEqual(found1?.id, targetPID)
+        XCTAssertLessThanOrEqual(fetchedPages.count, 8)
+
+        // Case 2: Deleted floor strictly inside page 16's PID span returns nil promptly without scanning all pages
+        fetchedPages.removeAll()
+        let foundDeleted = await QuoteFloorViewModel.binarySearchFloor(
+            targetFloorID: deletedPID,
+            lowPage: 1,
+            highPage: totalPages,
+            postPerPage: ppp,
+            maxSteps: 10,
+            fetchPage: { page in makePage(page) }
+        )
+        XCTAssertNil(foundDeleted)
+        XCTAssertLessThanOrEqual(fetchedPages.count, 6)
+
+        // Case 3: Relative redirect.php quote link resolves to forum URL cleanly
+        let relativeRedirect = URL(string: "file:///var/mobile/App/WebTemplate.bundle/html/redirect.php?goto=findpost&amp;ptid=2200001&amp;pid=6600001")!
+        let resolved = try XCTUnwrap(AppEnvironment.current.serverAddress.resolveForumURL(from: relativeRedirect))
+        let q = Parser.extractQuerys(from: resolved.absoluteString)
+        XCTAssertEqual(q["goto"], "findpost")
+        XCTAssertEqual(q["ptid"], "2200001")
+        XCTAssertEqual(q["pid"], "6600001")
+    }
 }

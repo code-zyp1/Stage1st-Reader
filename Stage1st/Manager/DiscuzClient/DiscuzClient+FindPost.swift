@@ -20,17 +20,33 @@ public extension DiscuzClient {
             cleanedReference = cleanedReference.replacingOccurrences(of: "&amp;", with: "&")
         }
 
-        let normalizedURLString: String
+        let rawNormalizedURLString: String
         if cleanedReference.lowercased().hasPrefix("http://") || cleanedReference.lowercased().hasPrefix("https://") {
-            normalizedURLString = NetworkSessionPolicy.normalizeForumOriginURL(cleanedReference)
+            rawNormalizedURLString = NetworkSessionPolicy.normalizeForumOriginURL(cleanedReference)
         } else if cleanedReference.hasPrefix("/") {
             if let base = URL(string: baseURL()), let scheme = base.scheme, let host = base.host {
-                normalizedURLString = "\(scheme)://\(host)\(cleanedReference)"
+                rawNormalizedURLString = "\(scheme)://\(host)\(cleanedReference)"
             } else {
-                normalizedURLString = baseURL() + cleanedReference
+                rawNormalizedURLString = baseURL() + cleanedReference
             }
         } else {
-            normalizedURLString = baseURL() + "/" + cleanedReference
+            rawNormalizedURLString = baseURL() + "/" + cleanedReference
+        }
+
+        // Force desktop mode (mobile=no) so Discuz computes findpost page numbers at desktop ppp=30
+        // rather than mobile touch ppp=10/15/20 (WebKitBridgeTransport sends an iPhone Safari UA).
+        let normalizedURLString: String
+        if rawNormalizedURLString.lowercased().contains("mobile=") {
+            normalizedURLString = rawNormalizedURLString
+        } else {
+            let parts = rawNormalizedURLString.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false)
+            let basePart = String(parts[0])
+            let separator = basePart.contains("?") ? "&" : "?"
+            if parts.count == 2 {
+                normalizedURLString = "\(basePart)\(separator)mobile=no#\(parts[1])"
+            } else {
+                normalizedURLString = "\(basePart)\(separator)mobile=no"
+            }
         }
 
         let originalQueries = Parser.extractQuerys(from: normalizedURLString)

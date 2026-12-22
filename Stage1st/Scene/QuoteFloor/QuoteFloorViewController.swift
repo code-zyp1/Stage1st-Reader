@@ -108,15 +108,16 @@ extension QuoteFloorViewController {
 
         refreshHUD.showLoadingIndicator()
 
-        Task {
-            let loadedFloors = await viewModel.loadMoreQuoteFloors()
-            viewModel.floors = loadedFloors
+        Task { @MainActor [weak self] in
+            guard let self = self else { return }
+            let loadedFloors = await self.viewModel.loadMoreQuoteFloors()
+            self.viewModel.floors = loadedFloors
             if loadedFloors.isEmpty {
-                refreshHUD.show(message: "未能加载引用楼层（可能已被删除或无权限）")
-                refreshHUD.hide(delay: 2.2)
+                self.refreshHUD.show(message: "未能加载引用楼层（可能已被删除或无权限）")
+                self.refreshHUD.hide(delay: 2.2)
             } else {
-                reloadWebView()
-                refreshHUD.hide(delay: 0.3)
+                self.reloadWebView()
+                self.refreshHUD.hide(delay: 0.3)
             }
         }
     }

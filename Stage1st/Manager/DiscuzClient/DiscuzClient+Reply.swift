@@ -110,7 +110,8 @@ public extension DiscuzClient {
                 "action": "reply",
                 "fid": forumID,
                 "tid": topicID,
-                "inajax": "yes"
+                "inajax": "yes",
+                "mobile": "no"
             ]
         )
 
@@ -254,7 +255,8 @@ public extension DiscuzClient {
                 "infloat": "yes",
                 "handlekey": "reply",
                 "inajax": 1,
-                "ajaxtarget": "fwin_content_reply"
+                "ajaxtarget": "fwin_content_reply",
+                "mobile": "no"
             ]
         )
 
@@ -473,7 +475,8 @@ public extension DiscuzClient {
                 "action": "edit",
                 "fid": forumID,
                 "tid": topicID,
-                "pid": floorID
+                "pid": floorID,
+                "mobile": "no"
             ]
         )
 
