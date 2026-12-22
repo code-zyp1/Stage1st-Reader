@@ -186,6 +186,7 @@ final class QuoteFloorViewModel: NSObject, PageRenderer {
     ) async -> Floor? {
         var low = max(1, lowPage)
         var high = max(low, highPage)
+        var hasNarrowedHigh = false
         var visited = Set<Int>()
         var steps = 0
 
@@ -198,6 +199,7 @@ final class QuoteFloorViewModel: NSObject, PageRenderer {
             guard let pageResult = try? await fetchPage(mid), !pageResult.floors.isEmpty else {
                 // Empty page beyond end of thread; shrink upper bound.
                 high = mid - 1
+                hasNarrowedHigh = true
                 continue
             }
 
@@ -212,8 +214,9 @@ final class QuoteFloorViewModel: NSObject, PageRenderer {
 
             if targetFloorID < minPID {
                 high = mid - 1
+                hasNarrowedHigh = true
             } else if targetFloorID > maxPID {
-                if let totalReplies = pageResult.totalReplies, totalReplies > 0 {
+                if !hasNarrowedHigh, let totalReplies = pageResult.totalReplies, totalReplies > 0 {
                     let realTotalPages = max(1, totalReplies / max(1, postPerPage) + 1)
                     if realTotalPages > high {
                         high = realTotalPages
