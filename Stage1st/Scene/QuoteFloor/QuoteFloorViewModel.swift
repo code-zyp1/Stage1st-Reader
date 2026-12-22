@@ -166,7 +166,7 @@ final class QuoteFloorViewModel: NSObject, PageRenderer {
                     postPerPage: searchPPP
                 )
                 let floors = (raw.variables?.postList ?? []).compactMap { Floor(rawPost: $0) }
-                let replies = raw.variables?.thread?.replies.flatMap { Int($0) }
+                let replies = Int(raw.variables?.thread?.replies ?? "")
                 return (floors: floors, totalReplies: replies)
             }
         ) {
