@@ -7,6 +7,7 @@
 //
 
 import Foundation
+import UIKit
 import XCTest
 @testable import Stage1st
 
@@ -500,5 +501,59 @@ class DecodingTests: XCTestCase {
         XCTAssertEqual(q["goto"], "findpost")
         XCTAssertEqual(q["ptid"], "2200001")
         XCTAssertEqual(q["pid"], "6600001")
+    }
+
+    func testContentToolbarDisplaysThreeAndFourDigitPageNumbersWithoutClipping() {
+        for width in [CGFloat(375.0), CGFloat(390.0)] {
+            let topic = S1Topic(topicID: 2299999)
+            topic.title = "长楼页码布局测试"
+            topic.replyCount = NSNumber(value: 15000)
+            topic.lastViewedPage = NSNumber(value: 123)
+
+            let vc = ContentViewController(topic: topic)
+            let window = UIWindow(frame: CGRect(x: 0, y: 0, width: width, height: 812))
+            window.rootViewController = vc
+            window.makeKeyAndVisible()
+
+            vc.view.frame = window.bounds
+            vc.view.setNeedsLayout()
+            vc.view.layoutIfNeeded()
+            vc.toolBar.layoutIfNeeded()
+
+            // Toolbar items must all be distinct instances (no duplicated flexibleSpace)
+            let items = vc.toolBar.items ?? []
+            let uniqueItemIDs = Set(items.map(ObjectIdentifier.init))
+            XCTAssertEqual(uniqueItemIDs.count, items.count, "Toolbar contains duplicate UIBarButtonItem instances")
+
+            for (page, total) in [(123, 456), (1234, 5678)] {
+                vc.viewModel.totalPages.value = total
+                vc.viewModel.currentPage.value = page
+                vc.view.layoutIfNeeded()
+                vc.toolBar.layoutIfNeeded()
+
+                let expectedTitle = "\(page) / \(total)"
+                XCTAssertEqual(vc.pageButton.title(for: .normal), expectedTitle)
+
+                let font = vc.pageButton.titleLabel?.font ?? UIFont.monospacedDigitSystemFont(ofSize: 13.0, weight: .medium)
+                let textWidth = ceil((expectedTitle as NSString).size(withAttributes: [.font: font]).width)
+                let pageFrameInToolbar = vc.pageButton.convert(vc.pageButton.bounds, to: vc.toolBar)
+                let forwardFrameInToolbar = vc.forwardButton.convert(vc.forwardButton.bounds, to: vc.toolBar)
+                let favoriteFrameInToolbar = vc.favoriteButton.convert(vc.favoriteButton.bounds, to: vc.toolBar)
+
+                XCTAssertGreaterThanOrEqual(
+                    pageFrameInToolbar.width,
+                    textWidth,
+                    "Page button width \(pageFrameInToolbar.width) too narrow for '\(expectedTitle)' (needs \(textWidth)) at viewport width \(width)"
+                )
+                XCTAssertFalse(pageFrameInToolbar.intersects(forwardFrameInToolbar), "Page button overlaps forward button at width \(width)")
+                XCTAssertFalse(pageFrameInToolbar.intersects(favoriteFrameInToolbar), "Page button overlaps favorite button at width \(width)")
+                XCTAssertGreaterThanOrEqual(pageFrameInToolbar.minX, 0)
+                XCTAssertLessThanOrEqual(pageFrameInToolbar.maxX, vc.toolBar.bounds.width)
+            }
+
+            vc.viewModel.cancelRequest()
+            window.rootViewController = nil
+            window.isHidden = true
+        }
     }
 }

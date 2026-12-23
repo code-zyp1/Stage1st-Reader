@@ -60,6 +60,8 @@ final class ContentViewController: UIViewController, ImagePresenter, UserPresent
 
     var basicToolBarItems = [UIBarButtonItem]()
     var optionalToolBarItems = [UIBarButtonItem]()
+    private var pageButtonWidthConstraint: NSLayoutConstraint?
+    private var isShowingOptionalToolBarItems: Bool?
 
     let titleLabel = UILabel(frame: .zero)
     let topDecorateLine = UIView(frame: .zero)
@@ -109,10 +111,14 @@ final class ContentViewController: UIViewController, ImagePresenter, UserPresent
         toolBar.isTranslucent = false
 
         // Back button
+        backButton.translatesAutoresizingMaskIntoConstraints = false
         backButton.setImage(UIImage(systemName: "chevron.left"), for: .normal)
-        backButton.frame = CGRect(x: 0.0, y: 0.0, width: 40.0, height: 30.0)
         backButton.imageView?.clipsToBounds = false
         backButton.imageView?.contentMode = .center
+        NSLayoutConstraint.activate([
+            backButton.widthAnchor.constraint(equalToConstant: 36.0),
+            backButton.heightAnchor.constraint(equalToConstant: 36.0),
+        ])
         backButton.addTarget(self, action: #selector(back(sender:)), for: .touchUpInside)
         let backLongPressGestureRecognizer = UILongPressGestureRecognizer(target: self, action: #selector(backLongPressed(gestureRecognizer:)))
         backLongPressGestureRecognizer.minimumPressDuration = 0.5
@@ -120,20 +126,38 @@ final class ContentViewController: UIViewController, ImagePresenter, UserPresent
 
         // Forward button
         let image = viewModel.isInLastPage() ? UIImage(systemName: "arrow.clockwise") : UIImage(systemName: "chevron.right")
+        forwardButton.translatesAutoresizingMaskIntoConstraints = false
         forwardButton.setImage(image, for: .normal)
-        forwardButton.frame = CGRect(x: 0.0, y: 0.0, width: 40.0, height: 30.0)
         forwardButton.imageView?.clipsToBounds = false
         forwardButton.imageView?.contentMode = .center
+        NSLayoutConstraint.activate([
+            forwardButton.widthAnchor.constraint(equalToConstant: 36.0),
+            forwardButton.heightAnchor.constraint(equalToConstant: 36.0),
+        ])
         forwardButton.addTarget(self, action: #selector(forward(sender:)), for: .touchUpInside)
         let forwardLongPressGestureRecognizer = UILongPressGestureRecognizer(target: self, action: #selector(forwardLongPressed(gestureRecognizer:)))
         forwardLongPressGestureRecognizer.minimumPressDuration = 0.5
         forwardButton.addGestureRecognizer(forwardLongPressGestureRecognizer)
 
         // Page button
-        pageButton.frame = CGRect(x: 0.0, y: 0.0, width: 80.0, height: 30.0)
-        pageButton.titleLabel?.font = UIFont.systemFont(ofSize: 13.0, weight: .medium)
+        pageButton.translatesAutoresizingMaskIntoConstraints = false
+        pageButton.titleLabel?.font = UIFont.monospacedDigitSystemFont(ofSize: 13.0, weight: .medium)
         pageButton.backgroundColor = .clear
         pageButton.titleLabel?.textAlignment = .center
+        pageButton.titleLabel?.numberOfLines = 1
+        pageButton.titleLabel?.lineBreakMode = .byClipping
+        pageButton.titleLabel?.adjustsFontSizeToFitWidth = true
+        pageButton.titleLabel?.minimumScaleFactor = 0.7
+        pageButton.contentHorizontalAlignment = .center
+        pageButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+        pageButton.setContentHuggingPriority(.defaultHigh, for: .horizontal)
+        let pageWidthConstraint = pageButton.widthAnchor.constraint(equalToConstant: 80.0)
+        pageWidthConstraint.priority = UILayoutPriority(999)
+        self.pageButtonWidthConstraint = pageWidthConstraint
+        NSLayoutConstraint.activate([
+            pageWidthConstraint,
+            pageButton.heightAnchor.constraint(equalToConstant: 36.0),
+        ])
         pageButton.addTarget(self, action: #selector(pickPage(sender:)), for: .touchUpInside)
         let forceRefreshGestureRecognizer = UILongPressGestureRecognizer(target: self, action: #selector(forceRefreshPressed(gestureRecognizer:)))
         forceRefreshGestureRecognizer.minimumPressDuration = 0.5
@@ -169,39 +193,44 @@ final class ContentViewController: UIViewController, ImagePresenter, UserPresent
         // Toolbar items
         let forwardItem = UIBarButtonItem(customView: forwardButton)
         let backwardItem = UIBarButtonItem(customView: backButton)
-        favoriteButton.frame = CGRect(x: 0.0, y: 0.0, width: 40.0, height: 30.0)
+        favoriteButton.translatesAutoresizingMaskIntoConstraints = false
         favoriteButton.imageView?.clipsToBounds = false
         favoriteButton.imageView?.contentMode = .center
+        NSLayoutConstraint.activate([
+            favoriteButton.widthAnchor.constraint(equalToConstant: 36.0),
+            favoriteButton.heightAnchor.constraint(equalToConstant: 36.0),
+        ])
         let favoriteItem = UIBarButtonItem(customView: favoriteButton)
 
         updateToolBar()
 
         let labelItem = UIBarButtonItem(customView: pageButton)
-        labelItem.width = 80.0
 
-        let fixItem = UIBarButtonItem(barButtonSystemItem: .fixedSpace, target: nil, action: nil)
-        fixItem.width = 26.0
+        let leftGroupSpace = UIBarButtonItem(barButtonSystemItem: .fixedSpace, target: nil, action: nil)
+        leftGroupSpace.width = 12.0
 
-        let fixItem2 = UIBarButtonItem(barButtonSystemItem: .fixedSpace, target: nil, action: nil)
-        fixItem2.width = 48.0
+        let rightGroupSpace = UIBarButtonItem(barButtonSystemItem: .fixedSpace, target: nil, action: nil)
+        rightGroupSpace.width = 12.0
 
-        let flexItem = UIBarButtonItem(barButtonSystemItem: .flexibleSpace, target: nil, action: nil)
+        let leftFlexSpace = UIBarButtonItem(barButtonSystemItem: .flexibleSpace, target: nil, action: nil)
+        let rightFlexSpace = UIBarButtonItem(barButtonSystemItem: .flexibleSpace, target: nil, action: nil)
 
         self.basicToolBarItems = [
             backwardItem,
-            fixItem,
+            leftGroupSpace,
             forwardItem,
-            flexItem,
+            leftFlexSpace,
             labelItem,
-            flexItem
+            rightFlexSpace
         ]
 
         self.optionalToolBarItems = [
             favoriteItem,
-            fixItem2
+            rightGroupSpace
         ]
 
         toolBar.setItems(basicToolBarItems + [actionBarButtonItem], animated: false)
+        isShowingOptionalToolBarItems = false
 
         // Binding
         viewModel.currentPage.producer
@@ -209,7 +238,7 @@ final class ContentViewController: UIViewController, ImagePresenter, UserPresent
             .startWithValues { [weak self] (currentPage, totalPage) in
                 S1LogVerbose("[ContentVM] Current page or totoal page changed: \(currentPage)/\(totalPage)")
                 guard let strongSelf = self else { return }
-                strongSelf.pageButton.setTitle(strongSelf.viewModel.pageButtonString(), for: .normal)
+                strongSelf.updatePageButtonTitle()
             }
 
         SignalProducer
@@ -326,11 +355,7 @@ extension ContentViewController {
         }
 
         view.layoutIfNeeded()
-        if shouldPresentingFavoriteButtonOnToolBar() {
-            toolBar.setItems(basicToolBarItems + optionalToolBarItems + [actionBarButtonItem], animated: false)
-        } else {
-            toolBar.setItems(basicToolBarItems + [actionBarButtonItem], animated: false)
-        }
+        updateToolBarItems()
 
         if let wkContentClass = NSClassFromString("WKContentView"),
            let contentView = self.webView.scrollView.s1_firstSubview(with: wkContentClass) {
@@ -374,6 +399,11 @@ extension ContentViewController {
         view.layoutIfNeeded()
 
         refreshCurrentPage(forceUpdate: !finishFirstLoading.value && viewModel.isInLastPage(), scrollType: .restorePosition)
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        updateToolBarItems()
     }
 
     override func viewWillAppear(_ animated: Bool) {
@@ -514,11 +544,12 @@ extension ContentViewController {
         }
 
         let pageList = generatePageList()
+        let initialSelection = max(0, min(pageList.count - 1, viewModel.currentPage.value - 1))
 
-        let picker = ActionSheetStringPicker(title: "", rows: pageList, initialSelection: Int(viewModel.currentPage.value - 1), doneBlock: { [weak self] _, selectedIndex, _ in
+        let picker = ActionSheetStringPicker(title: "", rows: pageList, initialSelection: initialSelection, doneBlock: { [weak self] _, selectedIndex, _ in
             guard let strongSelf = self else { return }
 
-            if strongSelf.viewModel.currentPage.value == UInt(selectedIndex + 1) {
+            if strongSelf.viewModel.currentPage.value == selectedIndex + 1 {
                 strongSelf.refreshCurrentPage(forceUpdate: true, scrollType: .restorePosition)
             } else {
                 strongSelf.scrollType = .restorePosition
@@ -1247,7 +1278,7 @@ extension ContentViewController {
         view.frame = frame
 
         // Update Toolbar Layout
-        toolBar.setItems(basicToolBarItems + [actionBarButtonItem], animated: false)
+        updateToolBarItems(forWidth: size.width)
     }
 
     override var preferredStatusBarStyle: UIStatusBarStyle {
@@ -1521,6 +1552,45 @@ private extension ContentViewController {
     func updateToolBar() {
         forwardButton.setImage(viewModel.forwardButtonImage(), for: .normal)
         backButton.setImage(viewModel.backwardButtonImage(), for: .normal)
+    }
+
+    func updateToolBarItems(forWidth width: CGFloat? = nil) {
+        let shouldShowFavorite = (width ?? view.bounds.width) > 320.0 + 1.0
+        guard isShowingOptionalToolBarItems != shouldShowFavorite else {
+            return
+        }
+        isShowingOptionalToolBarItems = shouldShowFavorite
+        if shouldShowFavorite {
+            toolBar.setItems(basicToolBarItems + optionalToolBarItems + [actionBarButtonItem], animated: false)
+        } else {
+            toolBar.setItems(basicToolBarItems + [actionBarButtonItem], animated: false)
+        }
+        updatePageButtonTitle()
+    }
+
+    func updatePageButtonTitle() {
+        let applyUpdate = { [weak self] in
+            guard let self = self else { return }
+            let title = self.viewModel.pageButtonString()
+            let font = self.pageButton.titleLabel?.font ?? UIFont.monospacedDigitSystemFont(ofSize: 13.0, weight: .medium)
+            let measuredWidth = ceil((title as NSString).size(withAttributes: [.font: font]).width)
+            let targetWidth = max(68.0, measuredWidth + 16.0)
+            self.pageButtonWidthConstraint?.constant = targetWidth
+            UIView.performWithoutAnimation {
+                self.pageButton.setTitle(title, for: .normal)
+                self.pageButton.invalidateIntrinsicContentSize()
+                self.pageButton.layoutIfNeeded()
+                self.toolBar.setNeedsLayout()
+                if self.toolBar.window != nil {
+                    self.toolBar.layoutIfNeeded()
+                }
+            }
+        }
+        if Thread.isMainThread {
+            applyUpdate()
+        } else {
+            DispatchQueue.main.async(execute: applyUpdate)
+        }
     }
 
     func _updateDecorationLines(contentSize _: CGSize) {
